@@ -4,7 +4,7 @@ Predict medicine stockouts **before they happen**, rescue stock that is about to
 
 Built for the **PromptWars x Technical Community University** hackathon, challenge: *The Last-Mile Healthcare Crisis: Preventing Essential Medicine Stockouts Before They Happen*. Developed with Google Antigravity; the prompts used are logged in [`PROMPTS.md`](PROMPTS.md).
 
-!\[Overview](docs/overview.png)
+![Overview](docs/overview.png)
 
 \---
 
@@ -134,13 +134,15 @@ PROMPTS.md              Log of the prompts used to build this
 
 |Overview|Stockout predictor|
 |-|-|
-|!\[Overview](docs/overview.png)|!\[Stockout predictor](docs/stockout.png)|
+|![Overview](docs/overview.png)|![Stockout predictor](docs/stockout.png)|
 
 |Redistribution|Procurement|
 |-|-|
-|!\[Redistribution](docs/redistribution.png)|!\[Procurement](docs/procurement.png)|
+|![Redistribution](docs/redistribution.png)|![Procurement](docs/procurement.png)|
 
-!\[AI Insights](docs/ai-insights.png)
+![AI Insights](docs/ai-insights.png)
+
+![Expiry risk](docs/expiry.png)
 
 ## 11\. Assumptions and limitations
 
