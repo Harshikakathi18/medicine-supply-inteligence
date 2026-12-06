@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import time
 from types import SimpleNamespace
 
@@ -222,3 +223,60 @@ def test_ai_insight_and_demo_story_on_real_data() -> None:
     assert "4.1 days" in joined_story
     assert "BAT-DEMO-BX1" in joined_story
     assert "Pending approval" in joined_story
+
+
+def test_no_socket_connection_during_explainer_and_procurement(monkeypatch) -> None:
+    """Fail immediately if any network socket connection is attempted in explainer or procurement."""
+
+    def _forbid_socket(*_args, **_kwargs) -> None:
+        raise AssertionError("Unexpected network socket connection attempted during tests")
+
+    monkeypatch.setattr(socket.socket, "connect", _forbid_socket)
+    monkeypatch.setattr(socket, "create_connection", _forbid_socket)
+
+    datasets = load_data()
+    ref = DEFAULT_REFERENCE_DATE
+    forecasts = forecast_demand(datasets["daily_consumption"], reference_date=ref, horizon_days=30)
+    stockouts = predict_stockouts(
+        forecasts,
+        datasets["inventory_batches"],
+        datasets["medicines"],
+        datasets["facilities"],
+        reference_date=ref,
+    )
+    expiry = flag_expiring_batches(
+        datasets["inventory_batches"],
+        forecasts,
+        datasets["medicines"],
+        datasets["facilities"],
+        reference_date=ref,
+    )
+    transfers, gaps = propose_transfers_with_gaps(
+        stockouts, expiry, datasets["facilities"], datasets["medicines"], reference_date=ref
+    )
+    procurement = generate_procurement_recommendations(
+        stockouts,
+        datasets["medicines"],
+        datasets["pending_orders"],
+        transfers,
+        reference_date=ref,
+        unmet_gaps_df=gaps,
+    )
+    assert not procurement.empty
+
+    insight = build_ai_insight(
+        "FAC-A",
+        "MED-01",
+        stockouts,
+        expiry,
+        transfers,
+        procurement,
+        datasets["facilities"],
+        datasets["medicines"],
+        forecasts,
+        use_gemini=True,
+    )
+    assert insight["why"]
+    draft = "Facility A holds 5 units on 2026-12-10."
+    assert rephrase_with_gemini({"usable_stock": 5}, draft) == draft
+    assert build_demo_story(stockouts, expiry, transfers, procurement)

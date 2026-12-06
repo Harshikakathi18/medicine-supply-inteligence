@@ -201,16 +201,21 @@ def rephrase_with_gemini(
     )
 
     def _call_model() -> str:
+        owns_client = client is None
         active_client = client
         if active_client is None:
             from google import genai
 
             active_client = genai.Client(api_key=api_key)
-        response = active_client.models.generate_content(
-            model=DEFAULT_GEMINI_MODEL,
-            contents=prompt,
-        )
-        return str(getattr(response, "text", "") or "").strip()
+        try:
+            response = active_client.models.generate_content(
+                model=DEFAULT_GEMINI_MODEL,
+                contents=prompt,
+            )
+            return str(getattr(response, "text", "") or "").strip()
+        finally:
+            if owns_client and hasattr(active_client, "close"):
+                active_client.close()
 
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
