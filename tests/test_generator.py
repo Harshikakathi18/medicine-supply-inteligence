@@ -23,7 +23,17 @@ def test_generated_shapes_and_schemas(tmp_path: Path) -> None:
     assert len(facilities) == 8
     assert facilities["region"].nunique() == 3
     assert len(medicines) == 16
+    assert "unit_cost_inr" in medicines.columns
+    assert "unit_cost" not in medicines.columns
     assert int(medicines["cold_chain_required"].sum()) >= 3
+
+    # Verify realistic Indian pricing spread (tablets a few INR; insulin/vaccines hundreds-thousands)
+    assert medicines["unit_cost_inr"].min() >= 1.0
+    assert medicines["unit_cost_inr"].max() >= 1000.0
+
+    # Verify no more than ~5% of generated batches are already expired
+    expired_count = (pd.to_datetime(inventory["expiry_date"]) <= DEFAULT_REFERENCE_DATE).sum()
+    assert expired_count / len(inventory) <= 0.05
 
     assert (inventory["quantity_on_hand"] >= 0).all()
     assert (consumption["units_dispensed"] >= 0).all()

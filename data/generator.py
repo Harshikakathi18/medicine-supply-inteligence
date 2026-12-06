@@ -57,23 +57,24 @@ def _build_medicines() -> pd.DataFrame:
     """Return catalog of 16 real essential medicines, including cold-chain items."""
     rows = [
         # First 3 items anchor the DEMO SCENARIO (Medicines X, Y, Z).
-        ("MED-01", "Amoxicillin 500mg (Medicine X)", "Antibiotic", False, "tablets", 0.45, "Critical", 10, 100, 365),
-        ("MED-02", "Paracetamol 500mg (Medicine Y)", "Analgesic", False, "tablets", 0.12, "High", 7, 200, 540),
-        ("MED-03", "Oral Rehydration Salts (Medicine Z)", "Emergency", False, "sachets", 0.35, "Critical", 8, 150, 730),
+        # Prices are realistic Indian procurement prices in INR per unit.
+        ("MED-01", "Amoxicillin 500mg (Medicine X)", "Antibiotic", False, "tablets", 4.50, "Critical", 10, 100, 365),
+        ("MED-02", "Paracetamol 500mg (Medicine Y)", "Analgesic", False, "tablets", 1.20, "High", 7, 200, 540),
+        ("MED-03", "Oral Rehydration Salts (Medicine Z)", "Emergency", False, "sachets", 8.00, "Critical", 8, 150, 730),
         # Additional 13 essential medicines (including 4 cold-chain items).
-        ("MED-04", "Insulin Glargine 100IU/mL", "Cold-Chain", True, "vials", 18.50, "Critical", 14, 25, 180),
-        ("MED-05", "Oxytocin 10IU/mL", "Cold-Chain", True, "vials", 2.80, "Critical", 12, 40, 180),
-        ("MED-06", "Pentavalent Vaccine (DTP-HepB-Hib)", "Cold-Chain", True, "doses", 3.40, "Critical", 15, 50, 150),
-        ("MED-07", "Epinephrine 1mg/mL", "Emergency", False, "vials", 4.20, "Critical", 9, 30, 365),
-        ("MED-08", "Azithromycin 250mg", "Antibiotic", False, "tablets", 0.85, "High", 10, 80, 365),
-        ("MED-09", "Ceftriaxone 1g IV", "Antibiotic", False, "vials", 2.10, "Critical", 11, 50, 365),
-        ("MED-10", "Metformin 500mg", "Chronic Care", False, "tablets", 0.18, "High", 7, 200, 730),
-        ("MED-11", "Amlodipine 5mg", "Chronic Care", False, "tablets", 0.15, "High", 7, 200, 730),
-        ("MED-12", "Salbutamol Inhaler 100mcg", "Chronic Care", False, "inhalers", 3.90, "High", 10, 40, 540),
-        ("MED-13", "Artemether-Lumefantrine 20/120mg", "Emergency", False, "tablets", 0.95, "Critical", 12, 100, 365),
-        ("MED-14", "Ibuprofen 400mg", "Analgesic", False, "tablets", 0.14, "Standard", 6, 250, 730),
-        ("MED-15", "Rifampicin-Isoniazid 150/75mg", "Antibiotic", False, "tablets", 0.60, "High", 14, 120, 365),
-        ("MED-16", "Rotavirus Oral Vaccine", "Cold-Chain", True, "doses", 4.50, "High", 16, 50, 120),
+        ("MED-04", "Insulin Glargine 100IU/mL", "Cold-Chain", True, "vials", 850.00, "Critical", 14, 25, 180),
+        ("MED-05", "Oxytocin 10IU/mL", "Cold-Chain", True, "vials", 42.00, "Critical", 12, 40, 180),
+        ("MED-06", "Pentavalent Vaccine (DTP-HepB-Hib)", "Cold-Chain", True, "doses", 320.00, "Critical", 15, 50, 150),
+        ("MED-07", "Epinephrine 1mg/mL", "Emergency", False, "vials", 65.00, "Critical", 9, 30, 365),
+        ("MED-08", "Azithromycin 250mg", "Antibiotic", False, "tablets", 11.50, "High", 10, 80, 365),
+        ("MED-09", "Ceftriaxone 1g IV", "Antibiotic", False, "vials", 58.00, "Critical", 11, 50, 365),
+        ("MED-10", "Metformin 500mg", "Chronic Care", False, "tablets", 1.80, "High", 7, 200, 730),
+        ("MED-11", "Amlodipine 5mg", "Chronic Care", False, "tablets", 1.50, "High", 7, 200, 730),
+        ("MED-12", "Salbutamol Inhaler 100mcg", "Chronic Care", False, "inhalers", 145.00, "High", 10, 40, 540),
+        ("MED-13", "Artemether-Lumefantrine 20/120mg", "Emergency", False, "tablets", 14.00, "Critical", 12, 100, 365),
+        ("MED-14", "Ibuprofen 400mg", "Analgesic", False, "tablets", 2.00, "Standard", 6, 250, 730),
+        ("MED-15", "Rifampicin-Isoniazid 150/75mg", "Antibiotic", False, "tablets", 6.50, "High", 14, 120, 365),
+        ("MED-16", "Rotavirus Oral Vaccine", "Cold-Chain", True, "doses", 1150.00, "High", 16, 50, 120),
     ]
     return pd.DataFrame(
         rows,
@@ -83,7 +84,7 @@ def _build_medicines() -> pd.DataFrame:
             "category",
             "cold_chain_required",
             "unit",
-            "unit_cost",
+            "unit_cost_inr",
             "criticality",
             "supplier_lead_time_days",
             "min_order_qty",
@@ -182,8 +183,9 @@ def _demo_batches(reference_date: pd.Timestamp) -> list[dict[str, object]]:
     specs = [
         # Medicine X
         ("BAT-DEMO-AX1", "FAC-A", "MED-01", "LOT-X-101", 5, -30, 90),
-        # B holds 100 units of X across 3 batches; 45 units expire in 20 days while B uses ~1/day,
-        # so ~25 units would expire unused unless transferred (soonest-expiring first).
+        # B holds 100 units of X across 3 batches; 45 units expire in 20 days while B's Poisson
+        # demand (90d mean ~0.84/day, 14d rolling-mean forecast ~0.71/day) uses ~14.3 units before
+        # expiry, leaving ~30.7 units projected to expire unused unless transferred (soonest-expiring first).
         ("BAT-DEMO-BX1", "FAC-B", "MED-01", "LOT-X-201", 45, -180, 20),
         ("BAT-DEMO-BX2", "FAC-B", "MED-01", "LOT-X-202", 30, -120, 48),
         ("BAT-DEMO-BX3", "FAC-B", "MED-01", "LOT-X-203", 25, -20, 180),
@@ -244,6 +246,8 @@ def _generate_inventory_batches(
 
     batches = _demo_batches(reference_date)
     batch_counter = 1
+    expired_count = 0
+    max_expired_batches = 10  # Keep already-expired batches <= ~5% of total batches
 
     for _, fac in facilities_df.iterrows():
         fac_id = str(fac["facility_id"])
@@ -274,7 +278,7 @@ def _generate_inventory_batches(
                 # Overstock / surplus (55 to 95 days of stock)
                 cover_days = float(rng.uniform(55.0, 95.0))
 
-            total_qty = max(1, int(round(avg_daily * cover_days)))
+            total_qty = max(1, round(avg_daily * cover_days))
             n_batches = 2 if total_qty >= 40 else 1
             split_qtys = [total_qty] if n_batches == 1 else [total_qty // 2, total_qty - total_qty // 2]
 
@@ -282,9 +286,16 @@ def _generate_inventory_batches(
                 if b_idx == 0 and cover_days > 55 and rng.random() < 0.50:
                     # Near-expiry surplus batch (18 to 55 days remaining)
                     exp_offset = int(rng.integers(18, 56))
-                elif b_idx == 0 and n_batches == 2 and cover_days > 35 and rng.random() < 0.12:
+                elif (
+                    expired_count < max_expired_batches
+                    and b_idx == 0
+                    and n_batches == 2
+                    and cover_days > 35
+                    and rng.random() < 0.12
+                ):
                     # Occasional expired batch on well-stocked pairs so usable stock stays intact
                     exp_offset = int(rng.integers(-10, 0))
+                    expired_count += 1
                 else:
                     exp_offset = int(rng.integers(max(45, shelf_life // 4), max(90, shelf_life)))
 

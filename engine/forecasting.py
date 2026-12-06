@@ -20,19 +20,24 @@ DEFAULT_HORIZON_DAYS = 30
 MIN_HOLTWINTERS_DAYS = 14
 MIN_SEASONAL_DAYS = 28
 ROLLING_WINDOW_DAYS = 14
+LOW_VOLUME_THRESHOLD = 2.0
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "forecasts_cache.csv"
 
 
 def _fit_series_forecast(
-    series: pd.Series,
+    series: np.ndarray,
     horizon_days: int,
 ) -> tuple[np.ndarray, float, str]:
     """Forecast daily demand for a single facility-medicine time series.
 
+    Low-volume (<2 units/day), short (<14 days), or flat series use the 14-day
+    rolling mean to prevent discrete count noise from causing trend drift.
+    Higher-volume series use damped-trend Holt-Winters exponential smoothing.
+
     Returns:
         Tuple of (daily_forecast_array, demand_std, model_used).
     """
-    values = series.astype(float).to_numpy()
+    values = np.asarray(series, dtype=float)
     if len(values) == 0:
         return np.zeros(horizon_days, dtype=float), 0.0, "rolling_mean"
 
@@ -40,8 +45,12 @@ def _fit_series_forecast(
     recent_mean = float(np.mean(recent))
     demand_std = float(np.std(recent, ddof=0))
 
-    # Flat or short series cannot reliably support Holt-Winters parameter estimation.
-    if len(values) < MIN_HOLTWINTERS_DAYS or float(np.std(values)) < 1e-9:
+    # Short, flat, or low-volume (<2 units/day) discrete series use rolling mean.
+    if (
+        len(values) < MIN_HOLTWINTERS_DAYS
+        or float(np.std(values)) < 1e-9
+        or recent_mean < LOW_VOLUME_THRESHOLD
+    ):
         forecast = np.full(horizon_days, max(0.0, recent_mean), dtype=float)
         return forecast, demand_std, "rolling_mean"
 
@@ -56,11 +65,12 @@ def _fit_series_forecast(
             model = ExponentialSmoothing(
                 values,
                 trend="add",
+                damped_trend=True,
                 seasonal="add" if use_seasonal else None,
                 seasonal_periods=7 if use_seasonal else None,
                 initialization_method="heuristic",
             )
-            # use_brute=False avoids an expensive 10x10x10 grid search per series (~10x faster).
+            # use_brute=False avoids an expensive 10x10x10 grid search per series.
             fit = model.fit(optimized=True, use_brute=False, remove_bias=False)
             raw_forecast = np.asarray(fit.forecast(horizon_days), dtype=float)
 
@@ -71,7 +81,7 @@ def _fit_series_forecast(
         clipped = np.clip(raw_forecast, 0.0, max(recent_mean * 3.0, recent_mean + 5.0))
         model_name = "holt_winters_seasonal" if use_seasonal else "holt_winters_trend"
         return clipped, demand_std, model_name
-    except Exception:
+    except (ValueError, np.linalg.LinAlgError, RuntimeError):
         forecast = np.full(horizon_days, max(0.0, recent_mean), dtype=float)
         return forecast, demand_std, "rolling_mean"
 
@@ -83,8 +93,8 @@ def _compute_forecast_cache_key(
 ) -> str:
     """Compute deterministic SHA-256 key for consumption inputs and horizon."""
     h = hashlib.sha256()
-    h.update(pd.Timestamp(reference_date).normalize().strftime("%Y-%m-%d").encode("utf-8"))
-    h.update(f"|{horizon_days}|".encode("utf-8"))
+    h.update(pd.Timestamp(reference_date).normalize().strftime("%Y-%m-%d").encode())
+    h.update(f"|{horizon_days}|".encode())
     row_hashes = pd.util.hash_pandas_object(consumption_df, index=False).to_numpy()
     h.update(row_hashes.tobytes())
     return h.hexdigest()
@@ -134,35 +144,58 @@ def forecast_demand(
             resolved_cache = candidate
             cache_key = _compute_forecast_cache_key(consumption_df, ref_ts, horizon_days)
             hash_file = resolved_cache.with_suffix(".hash")
-            if resolved_cache.exists() and hash_file.exists():
-                if hash_file.read_text(encoding="utf-8").strip() == cache_key:
-                    return pd.read_csv(resolved_cache)
+            if (
+                resolved_cache.exists()
+                and hash_file.exists()
+                and hash_file.read_text(encoding="utf-8").strip() == cache_key
+            ):
+                return pd.read_csv(resolved_cache)
 
     df = consumption_df.copy()
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
     df = df[df["date"] < ref_ts]
+    if df.empty:
+        return pd.DataFrame(
+            columns=[
+                "facility_id",
+                "medicine_id",
+                "forecast_date",
+                "predicted_daily_demand",
+                "demand_std",
+                "model_used",
+            ]
+        )
+
+    # Pivot once onto a contiguous daily grid instead of calling date_range/reindex per pair.
+    min_date = df["date"].min()
+    max_date = ref_ts - timedelta(days=1)
+    full_idx = pd.date_range(start=min_date, end=max_date, freq="D")
+    pivoted = (
+        df.groupby(["date", "facility_id", "medicine_id"])["units_dispensed"]
+        .sum()
+        .unstack(["facility_id", "medicine_id"])
+        .reindex(full_idx)
+    )
+    forecast_date_strs = [dt.strftime("%Y-%m-%d") for dt in forecast_dates]
 
     records: list[dict[str, object]] = []
-    for (fac_id, med_id), group in df.groupby(["facility_id", "medicine_id"], sort=True):
-        daily = (
-            group.groupby("date")["units_dispensed"]
-            .sum()
-            .sort_index()
-        )
-        # Reindex to contiguous daily grid so missing days are treated as zero dispensing.
-        if len(daily) > 1:
-            full_idx = pd.date_range(start=daily.index.min(), end=ref_ts - timedelta(days=1), freq="D")
-            daily = daily.reindex(full_idx, fill_value=0.0)
+    for fac_id, med_id in sorted(pivoted.columns):
+        col = pivoted[(fac_id, med_id)]
+        first_valid = col.first_valid_index()
+        if first_valid is None:
+            continue
+        series_vals = col.loc[first_valid:].fillna(0.0).to_numpy(dtype=float)
 
-        preds, std_val, model_used = _fit_series_forecast(daily, horizon_days=horizon_days)
-        for dt, pred in zip(forecast_dates, preds):
+        preds, std_val, model_used = _fit_series_forecast(series_vals, horizon_days=horizon_days)
+        rounded_std = round(float(std_val), 4)
+        for dt_str, pred in zip(forecast_date_strs, preds):
             records.append(
                 {
                     "facility_id": fac_id,
                     "medicine_id": med_id,
-                    "forecast_date": dt.strftime("%Y-%m-%d"),
+                    "forecast_date": dt_str,
                     "predicted_daily_demand": round(float(pred), 4),
-                    "demand_std": round(float(std_val), 4),
+                    "demand_std": rounded_std,
                     "model_used": model_used,
                 }
             )
@@ -247,7 +280,7 @@ def _simulate_fefo_stockout(
 
         if available_today <= 1e-9:
             days_out = float(step_idx - 1)
-            return round(days_out, 1), reference_date + timedelta(days=int(round(days_out)))
+            return round(days_out, 1), reference_date + timedelta(days=round(days_out))
 
         if demand <= 0.0:
             continue
@@ -256,7 +289,7 @@ def _simulate_fefo_stockout(
             # Partial day coverage before stock reaches zero.
             fraction = available_today / demand
             days_out = float(step_idx - 1) + fraction
-            return round(days_out, 1), reference_date + timedelta(days=int(round(days_out)))
+            return round(days_out, 1), reference_date + timedelta(days=round(days_out))
 
         # Consume today's demand in FEFO order.
         need = demand

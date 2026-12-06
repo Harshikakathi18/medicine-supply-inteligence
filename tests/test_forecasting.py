@@ -50,8 +50,8 @@ def test_expired_batches_excluded_from_usable_stock() -> None:
         columns=["facility_id", "facility_name", "facility_type", "region", "latitude", "longitude", "storage_capacity_units"],
     )
     medicines = pd.DataFrame(
-        [("MED-T", "Test Med", "Antibiotic", False, "tablets", 1.0, "Critical", 7, 50, 365)],
-        columns=["medicine_id", "medicine_name", "category", "cold_chain_required", "unit", "unit_cost", "criticality", "supplier_lead_time_days", "min_order_qty", "shelf_life_days"],
+        [("MED-T", "Test Med", "Antibiotic", False, "tablets", 10.0, "Critical", 7, 50, 365)],
+        columns=["medicine_id", "medicine_name", "category", "cold_chain_required", "unit", "unit_cost_inr", "criticality", "supplier_lead_time_days", "min_order_qty", "shelf_life_days"],
     )
     inventory = pd.DataFrame(
         [
@@ -114,8 +114,8 @@ def test_mid_horizon_batch_expiry_accelerates_stockout() -> None:
         columns=["facility_id", "facility_name", "facility_type", "region", "latitude", "longitude", "storage_capacity_units"],
     )
     medicines = pd.DataFrame(
-        [("MED-T", "Test Med", "Antibiotic", False, "tablets", 1.0, "Critical", 7, 50, 365)],
-        columns=["medicine_id", "medicine_name", "category", "cold_chain_required", "unit", "unit_cost", "criticality", "supplier_lead_time_days", "min_order_qty", "shelf_life_days"],
+        [("MED-T", "Test Med", "Antibiotic", False, "tablets", 10.0, "Critical", 7, 50, 365)],
+        columns=["medicine_id", "medicine_name", "category", "cold_chain_required", "unit", "unit_cost_inr", "criticality", "supplier_lead_time_days", "min_order_qty", "shelf_life_days"],
     )
     # 100 units, but they expire in 3 days; demand is 2/day -> runs out on day 3.
     inventory = pd.DataFrame(
@@ -172,13 +172,16 @@ def test_forecast_cold_start_under_5_seconds_and_cache_hit(tmp_path: Path) -> No
         cache_path=cache_file,
     )
     cold_elapsed = time.perf_counter() - t0
-    assert cold_elapsed < 5.0, f"Cold forecast took {cold_elapsed:.2f}s (expected < 5s)"
+    assert cold_elapsed < 5.0, f"Uncached forecast took {cold_elapsed:.2f}s (expected < 5s)"
     assert cache_file.exists()
 
+    t1 = time.perf_counter()
     cached = forecast_demand(
         datasets["daily_consumption"],
         reference_date=DEFAULT_REFERENCE_DATE,
         horizon_days=30,
         cache_path=cache_file,
     )
+    cached_elapsed = time.perf_counter() - t1
+    assert cached_elapsed < 0.5, f"Cached forecast took {cached_elapsed:.2f}s (expected < 0.5s)"
     pd.testing.assert_frame_equal(uncached, cached)
