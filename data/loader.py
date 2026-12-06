@@ -13,6 +13,8 @@ from typing import Any
 import pandas as pd
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB per file
+MAX_ROWS_PER_FILE = 500_000  # rows per uploaded CSV
+MAX_COLUMNS_PER_FILE = 60  # columns per uploaded CSV
 
 REQUIRED_COLUMNS: dict[str, list[str]] = {
     "facilities": [
@@ -674,7 +676,20 @@ def load_uploaded_csvs(
             )
             continue
         try:
-            raw_datasets[key] = pd.read_csv(io.BytesIO(raw_bytes))
+            frame = pd.read_csv(io.BytesIO(raw_bytes))
+            if len(frame) > MAX_ROWS_PER_FILE:
+                parse_errors.append(
+                    f"{key}.csv has {len(frame):,} rows, above the {MAX_ROWS_PER_FILE:,} row limit. "
+                    "Upload a smaller extract (for example, the last 90 days)."
+                )
+                continue
+            if frame.shape[1] > MAX_COLUMNS_PER_FILE:
+                parse_errors.append(
+                    f"{key}.csv has {frame.shape[1]} columns, above the {MAX_COLUMNS_PER_FILE} column limit. "
+                    "Remove unneeded columns and retry."
+                )
+                continue
+            raw_datasets[key] = frame
         except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
             parse_errors.append(
                 f"{key}.csv could not be parsed as UTF-8 CSV ({exc}). Export as standard UTF-8 CSV and retry."
