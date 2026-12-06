@@ -132,10 +132,19 @@ def _diagnose_gap_reason(
         (expiry_risk_df["medicine_id"] == med_id) & (expiry_risk_df["facility_id"] != dest_fac)
     ]
 
-    rejection_notes: list[str] = []
+    candidate_notes: list[tuple[float, str]] = []
     for _, src in med_stocks.iterrows():
         src_fac = str(src["facility_id"])
-        src_name = str(src["facility_name"])
+        if src_fac not in fac_lookup or not dest_coords:
+            continue
+
+        dist = haversine_km(
+            float(fac_lookup[src_fac]["latitude"]),
+            float(fac_lookup[src_fac]["longitude"]),
+            float(dest_coords["latitude"]),
+            float(dest_coords["longitude"]),
+        )
+        transit = max(1, math.ceil(dist / max(1.0, avg_transit_speed_km_per_day)))
         src_usable = int(src["usable_stock"])
         src_demand = float(src["avg_daily_demand"])
         src_risk = str(src["risk_level"])
@@ -149,41 +158,32 @@ def _diagnose_gap_reason(
         )
         surplus_30 = src_usable - math.ceil(30 * src_demand)
         surplus_21 = src_usable - math.ceil(21 * src_demand)
-        if surplus_30 <= 0 and not (has_waste and surplus_21 > 0):
-            continue
-        if src_risk in {"Critical", "High"} and not has_waste:
-            continue
-        if src_fac not in fac_lookup or not dest_coords:
-            continue
 
-        dist = haversine_km(
-            float(fac_lookup[src_fac]["latitude"]),
-            float(fac_lookup[src_fac]["longitude"]),
-            float(dest_coords["latitude"]),
-            float(dest_coords["longitude"]),
-        )
-        transit = max(1, math.ceil(dist / max(1.0, avg_transit_speed_km_per_day)))
-        if dist > eff_max_dist:
-            kind = f"cold-chain cap ({cold_chain_max_distance_km:.0f} km)" if cold_chain else f"max range ({max_distance_km:.0f} km)"
-            rejection_notes.append(f"{src_name} is {dist:.1f} km away (exceeds {kind})")
+        if src_usable <= 0:
+            blocker = "0 usable stock"
+        elif dist > eff_max_dist:
+            if cold_chain:
+                blocker = f"beyond {cold_chain_max_distance_km:.0f} km cold-chain cap"
+            else:
+                blocker = f"beyond {max_distance_km:.0f} km"
         elif float(transit) >= dest_days_out:
-            rejection_notes.append(
-                f"{src_name} ({dist:.1f} km, {transit}d transit) would arrive on/after "
-                f"{dest_name}'s {dest_days_out:.1f}-day stockout"
-            )
+            blocker = f"arrives in {transit}d after {dest_days_out:.1f}d stockout"
+        elif src_risk in {"Critical", "High"} and not has_waste:
+            blocker = f"donor is {src_risk} risk"
+        elif surplus_30 <= 0 and not (has_waste and surplus_21 > 0):
+            blocker = "donor cover exhausted"
         else:
-            rejection_notes.append(
-                f"{src_name} surplus ({dist:.1f} km) was allocated to higher-priority shortages "
-                f"or failed shelf-life/consumption caps"
-            )
+            blocker = "surplus allocated to higher-priority shortages or capped by expiry"
 
-    if not rejection_notes:
+        candidate_notes.append((dist, f"{src_fac} ({dist:.0f} km): {blocker}"))
+
+    if not candidate_notes:
         return (
-            f"No other facility holds transferable surplus of {med_name} above required cover "
-            f"(30d for Shortage cover / 21d for Expiry rescue) to cover {dest_name}'s "
+            f"No candidate donor facilities exist for {med_name} to cover {dest_name}'s "
             f"{unmet_qty}-unit deficit."
         )
-    detail = "; ".join(rejection_notes[:2])
+    candidate_notes.sort(key=lambda item: item[0])
+    detail = "; ".join(note for _, note in candidate_notes)
     return (
         f"No transfer feasible for {med_name} at {dest_name} ({dest_days_out:.1f}d to stockout, "
         f"{unmet_qty} units needed): {detail}."
