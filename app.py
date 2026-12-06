@@ -508,7 +508,7 @@ def _render_stockout_tab(
                 "projected_usable_stock": None,
             }
         )
-    for (_, fr), p_stk in zip(fcast.iterrows(), proj_stock):
+    for (_, fr), p_stk in zip(fcast.iterrows(), proj_stock, strict=False):
         drill_rows.append(
             {
                 "date": pd.Timestamp(fr["forecast_date"]).strftime("%Y-%m-%d"),

@@ -190,7 +190,7 @@ def forecast_demand(
 
         preds, std_val, model_used = _fit_series_forecast(series_vals, horizon_days=horizon_days)
         rounded_std = round(float(std_val), 4)
-        for dt_str, pred in zip(forecast_date_strs, preds):
+        for dt_str, pred in zip(forecast_date_strs, preds, strict=False):
             records.append(
                 {
                     "facility_id": fac_id,
@@ -344,9 +344,9 @@ def predict_stockouts(
 
     # Build complete set of pairs present in forecasts or inventory.
     fcast_pairs = (
-        set(zip(fcast["facility_id"], fcast["medicine_id"])) if not fcast.empty else set()
+        set(zip(fcast["facility_id"], fcast["medicine_id"], strict=False)) if not fcast.empty else set()
     )
-    inv_pairs = set(zip(inv["facility_id"], inv["medicine_id"])) if not inv.empty else set()
+    inv_pairs = set(zip(inv["facility_id"], inv["medicine_id"], strict=False)) if not inv.empty else set()
     all_pairs = sorted(fcast_pairs | inv_pairs)
 
     inv_grouped = {
