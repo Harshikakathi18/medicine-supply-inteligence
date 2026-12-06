@@ -1,0 +1,9 @@
+order_id,facility_id,medicine_id,quantity_ordered,expected_arrival_date,status
+PO-1001,FAC-04,MED-02,230,2026-12-10,In Transit
+PO-1002,FAC-04,MED-08,160,2026-12-13,Confirmed
+PO-1003,FAC-05,MED-08,100,2026-12-11,In Transit
+PO-1004,FAC-06,MED-04,220,2026-12-15,Confirmed
+PO-1005,FAC-07,MED-03,150,2026-12-13,Confirmed
+PO-1006,FAC-07,MED-12,160,2026-12-09,In Transit
+PO-1007,FAC-07,MED-14,250,2026-12-09,In Transit
+PO-1008,FAC-07,MED-15,120,2026-12-18,Confirmed

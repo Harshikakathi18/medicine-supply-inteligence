@@ -1,0 +1,9 @@
+facility_id,facility_name,facility_type,region,latitude,longitude,storage_capacity_units
+FAC-A,Facility A - North Valley Clinic,Primary Clinic,North,28.7041,77.1025,3500
+FAC-B,Facility B - Metro Central Hub,Regional Hub,North,28.5355,77.391,18000
+FAC-C,Facility C - Heartland District Hospital,District Hospital,Central,28.4595,77.0266,11000
+FAC-04,Northridge District Hospital,District Hospital,North,28.9845,77.7064,9500
+FAC-05,Central East Health Center,Primary Clinic,Central,28.6692,77.4538,4000
+FAC-06,Central Regional Depot,Regional Hub,Central,27.1767,78.0081,16000
+FAC-07,South Ridge District Hospital,District Hospital,South,26.9124,75.7873,10500
+FAC-08,South Plains Rural Clinic,Primary Clinic,South,26.4499,74.6399,3200

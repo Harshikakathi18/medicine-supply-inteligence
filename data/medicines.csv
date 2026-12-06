@@ -1,0 +1,17 @@
+medicine_id,medicine_name,category,cold_chain_required,unit,unit_cost,criticality,supplier_lead_time_days,min_order_qty,shelf_life_days
+MED-01,Amoxicillin 500mg (Medicine X),Antibiotic,False,tablets,0.45,Critical,10,100,365
+MED-02,Paracetamol 500mg (Medicine Y),Analgesic,False,tablets,0.12,High,7,200,540
+MED-03,Oral Rehydration Salts (Medicine Z),Emergency,False,sachets,0.35,Critical,8,150,730
+MED-04,Insulin Glargine 100IU/mL,Cold-Chain,True,vials,18.5,Critical,14,25,180
+MED-05,Oxytocin 10IU/mL,Cold-Chain,True,vials,2.8,Critical,12,40,180
+MED-06,Pentavalent Vaccine (DTP-HepB-Hib),Cold-Chain,True,doses,3.4,Critical,15,50,150
+MED-07,Epinephrine 1mg/mL,Emergency,False,vials,4.2,Critical,9,30,365
+MED-08,Azithromycin 250mg,Antibiotic,False,tablets,0.85,High,10,80,365
+MED-09,Ceftriaxone 1g IV,Antibiotic,False,vials,2.1,Critical,11,50,365
+MED-10,Metformin 500mg,Chronic Care,False,tablets,0.18,High,7,200,730
+MED-11,Amlodipine 5mg,Chronic Care,False,tablets,0.15,High,7,200,730
+MED-12,Salbutamol Inhaler 100mcg,Chronic Care,False,inhalers,3.9,High,10,40,540
+MED-13,Artemether-Lumefantrine 20/120mg,Emergency,False,tablets,0.95,Critical,12,100,365
+MED-14,Ibuprofen 400mg,Analgesic,False,tablets,0.14,Standard,6,250,730
+MED-15,Rifampicin-Isoniazid 150/75mg,Antibiotic,False,tablets,0.6,High,14,120,365
+MED-16,Rotavirus Oral Vaccine,Cold-Chain,True,doses,4.5,High,16,50,120
