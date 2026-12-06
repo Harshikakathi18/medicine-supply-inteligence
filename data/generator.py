@@ -255,31 +255,35 @@ def _generate_inventory_batches(
             avg_daily = float(mean_demand[(fac_id, med_id)])
             shelf_life = int(med["shelf_life_days"])
 
-            # Assign diverse cover profiles so stockouts, surpluses, and expiry risks all appear.
+            # Assign diverse cover profiles so risk_level stays realistic:
+            # ~10-15% Critical, ~15-20% High, ~20-25% Medium, rest Low.
             roll = float(rng.random())
-            if roll < 0.14:
-                # Imminent shortage (2 to 7 days of stock)
-                cover_days = float(rng.uniform(2.0, 7.0))
-            elif roll < 0.28:
-                # Moderate shortage (8 to 14 days of stock)
-                cover_days = float(rng.uniform(8.0, 14.0))
-            elif roll < 0.48:
-                # Overstock / surplus (45 to 95 days of stock)
-                cover_days = float(rng.uniform(45.0, 95.0))
+            if roll < 0.10:
+                # Imminent shortage (2.5 to 6.5 days of stock)
+                cover_days = float(rng.uniform(2.5, 6.5))
+            elif roll < 0.27:
+                # Moderate shortage (8.5 to 13.5 days of stock)
+                cover_days = float(rng.uniform(8.5, 13.5))
+            elif roll < 0.50:
+                # Medium horizon risk (16 to 28 days of stock)
+                cover_days = float(rng.uniform(16.0, 28.0))
+            elif roll < 0.78:
+                # Healthy stock (35 to 55 days of stock)
+                cover_days = float(rng.uniform(35.0, 55.0))
             else:
-                # Healthy stock (18 to 40 days of stock)
-                cover_days = float(rng.uniform(18.0, 40.0))
+                # Overstock / surplus (55 to 95 days of stock)
+                cover_days = float(rng.uniform(55.0, 95.0))
 
             total_qty = max(1, int(round(avg_daily * cover_days)))
             n_batches = 2 if total_qty >= 40 else 1
             split_qtys = [total_qty] if n_batches == 1 else [total_qty // 2, total_qty - total_qty // 2]
 
             for b_idx, qty in enumerate(split_qtys):
-                if b_idx == 0 and cover_days > 45 and rng.random() < 0.45:
+                if b_idx == 0 and cover_days > 55 and rng.random() < 0.50:
                     # Near-expiry surplus batch (18 to 55 days remaining)
                     exp_offset = int(rng.integers(18, 56))
-                elif b_idx == 0 and rng.random() < 0.05:
-                    # Occasional expired batch to exercise quarantine recommendation
+                elif b_idx == 0 and n_batches == 2 and cover_days > 35 and rng.random() < 0.12:
+                    # Occasional expired batch on well-stocked pairs so usable stock stays intact
                     exp_offset = int(rng.integers(-10, 0))
                 else:
                     exp_offset = int(rng.integers(max(45, shelf_life // 4), max(90, shelf_life)))
