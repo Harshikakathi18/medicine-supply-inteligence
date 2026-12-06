@@ -21,6 +21,7 @@ MIN_HOLTWINTERS_DAYS = 14
 MIN_SEASONAL_DAYS = 28
 ROLLING_WINDOW_DAYS = 14
 LOW_VOLUME_THRESHOLD = 2.0
+FORECAST_ALGO_VERSION = "v2-damped-lowvol2"
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "forecasts_cache.csv"
 
 
@@ -91,8 +92,9 @@ def _compute_forecast_cache_key(
     reference_date: pd.Timestamp,
     horizon_days: int,
 ) -> str:
-    """Compute deterministic SHA-256 key for consumption inputs and horizon."""
+    """Compute deterministic SHA-256 key for consumption inputs, horizon, and model version."""
     h = hashlib.sha256()
+    h.update(FORECAST_ALGO_VERSION.encode())
     h.update(pd.Timestamp(reference_date).normalize().strftime("%Y-%m-%d").encode())
     h.update(f"|{horizon_days}|".encode())
     row_hashes = pd.util.hash_pandas_object(consumption_df, index=False).to_numpy()
