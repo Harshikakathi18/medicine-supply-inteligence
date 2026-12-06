@@ -1,5 +1,7 @@
 # AI Medicine Supply Intelligence Platform
 
+![CI](https://github.com/Harshikakathi18/medicine-supply-intelligence/actions/workflows/ci.yml/badge.svg)
+
 Predict medicine stockouts **before they happen**, rescue stock that is about to expire, and move surplus to the facilities that need it, with a human approving every transfer.
 
 Built for the **PromptWars x Technical Community University** hackathon, challenge: *The Last-Mile Healthcare Crisis: Preventing Essential Medicine Stockouts Before They Happen*. Developed with Google Antigravity; the prompts used are logged in [`PROMPTS.md`](PROMPTS.md).
@@ -50,18 +52,18 @@ Open the **Demo Scenario** view in the app to walk through these steps.
 
 ```mermaid
 flowchart LR
-    A\[Sample generator or CSV upload] --> V\[Validation<br/>data/loader.py]
-    V --> F\[Forecasting and stockout prediction]
-    F --> E\[Expiry risk, FEFO]
-    F --> T\[Transfer proposals<br/>distance, transit, cold chain, trips]
+    A[Sample generator or CSV upload] --> V[Validation<br/>data/loader.py]
+    V --> F[Forecasting and stockout prediction]
+    F --> E[Expiry risk, FEFO]
+    F --> T[Transfer proposals<br/>distance, transit, cold chain, trips]
     E --> T
-    F --> P\[Procurement<br/>reorder point, lead time, MOQ]
+    F --> P[Procurement<br/>reorder point, lead time, MOQ]
     T --> P
-    F --> X\[Explainer<br/>templates + optional Gemini]
+    F --> X[Explainer<br/>templates + optional Gemini]
     E --> X
     T --> X
     P --> X
-    X --> UI\[Streamlit app<br/>7 views]
+    X --> UI[Streamlit app<br/>7 views]
     T --> H{{Human approval<br/>Supply Manager}}
 ```
 
@@ -78,7 +80,7 @@ All engine modules are **pure functions over pandas DataFrames**: no hidden stat
 
 ## 6\. Using your own data
 
-Upload `facilities.csv`, `medicines.csv`, `inventory\_batches.csv`, `daily\_consumption.csv` and optionally `pending\_orders.csv` from the sidebar (templates can be downloaded there). Files are validated first: you get the file, row and a plain-English fix for any problem, and the previous valid data stays active. Uploaded data is processed in memory for the session only and is never written to the repository.
+Upload `facilities.csv`, `medicines.csv`, `inventory_batches.csv`, `daily_consumption.csv` and optionally `pending_orders.csv` from the sidebar (templates can be downloaded there). Files are validated first: you get the file, row and a plain-English fix for any problem, and the previous valid data stays active. Uploaded data is processed in memory for the session only and is never written to the repository.
 
 ## 7\. Quick start
 
@@ -86,12 +88,12 @@ Upload `facilities.csv`, `medicines.csv`, `inventory\_batches.csv`, `daily\_cons
 git clone https://github.com/Harshikakathi18/medicine-supply-intelligence.git
 cd medicine-supply-intelligence
 python -m venv venv
-venv\\Scripts\\activate          # macOS/Linux: source venv/bin/activate
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app works fully **without any API key**. To enable optional Gemini rewording, copy `.env.example` to `.env` and set `GEMINI\_API\_KEY`. The `.env` file is git-ignored.
+The app works fully **without any API key**. To enable optional Gemini rewording, copy `.env.example` to `.env` and set `GEMINI_API_KEY`. The `.env` file is git-ignored.
 
 Run the checks:
 
