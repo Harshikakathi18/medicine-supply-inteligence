@@ -8,8 +8,9 @@ from datetime import timedelta
 import pandas as pd
 
 from engine.procurement import (
+    FULFILMENT_MEDIUM_NOT_APPLICABLE,
     FULFILMENT_ORDER_GAP,
-    FULFILMENT_TRANSFER_COVERED,
+    FULFILMENT_TRANSFER_BACKUP,
     generate_procurement_recommendations,
 )
 
@@ -115,9 +116,8 @@ def test_reorder_point_safety_stock_and_moq_multiple_rounding() -> None:
     expected_rop = round(4.0 * 9 + expected_ss, 1)
     assert row["safety_stock"] == expected_ss
     assert row["reorder_point"] == expected_rop
-
-    # Target = 4.0 * (45 + 9) + 9.9 = 225.9; raw = 225.9 - 20 = 205.9 -> ceil/100 * 100 = 300.
     assert row["recommended_order_qty"] == 300
+    assert row["headline_order_qty"] == 300
     assert row["recommended_order_qty"] % 100 == 0
     assert row["estimated_cost_inr"] == 300 * 12.5
 
@@ -159,7 +159,7 @@ def test_open_purchase_orders_reduce_recommended_quantity() -> None:
 
 
 def test_pending_transfer_toggle_default_off() -> None:
-    """Pending transfers are ignored by default and reduce order qty when toggle is True."""
+    """recommended_order_qty ignores pending transfers; toggle switches headline_order_qty."""
     ref = pd.Timestamp("2026-12-06")
     medicines = _make_medicines(lead_time=10, moq=50, unit_cost_inr=10.0)
     stockouts = _make_stockout_row(
@@ -168,9 +168,7 @@ def test_pending_transfer_toggle_default_off() -> None:
     empty_po = pd.DataFrame(
         columns=["order_id", "facility_id", "medicine_id", "quantity_ordered", "expected_arrival_date", "status"]
     )
-    # Use 30 units (net position 40 <= reorder_point ~45.2) so an order is still needed
-    # when toggle is True, just smaller; and 250 units to eliminate the order.
-    transfers_partial = pd.DataFrame(
+    transfers = pd.DataFrame(
         [
             {
                 "proposal_id": "TRF-0001",
@@ -181,52 +179,34 @@ def test_pending_transfer_toggle_default_off() -> None:
             }
         ]
     )
-    transfers_full = pd.DataFrame(
-        [
-            {
-                "proposal_id": "TRF-0002",
-                "dest_facility_id": "FAC-T",
-                "medicine_id": "MED-T",
-                "proposed_qty": 250,
-                "status": "Pending approval",
-            }
-        ]
-    )
 
     recs_off = generate_procurement_recommendations(
-        stockouts, medicines, empty_po, transfers_partial, reference_date=ref
+        stockouts, medicines, empty_po, transfers, reference_date=ref
     )
     recs_on = generate_procurement_recommendations(
         stockouts,
         medicines,
         empty_po,
-        transfers_partial,
-        reference_date=ref,
-        include_pending_transfers=True,
-    )
-    recs_full_on = generate_procurement_recommendations(
-        stockouts,
-        medicines,
-        empty_po,
-        transfers_full,
+        transfers,
         reference_date=ref,
         include_pending_transfers=True,
     )
 
-    assert int(recs_off.iloc[0]["pending_transfer_in_qty"]) == 30
-    assert int(recs_on.iloc[0]["recommended_order_qty"]) < int(
-        recs_off.iloc[0]["recommended_order_qty"]
-    )
-    assert recs_full_on.empty
+    row_off = recs_off.iloc[0]
+    row_on = recs_on.iloc[0]
+    assert int(row_off["recommended_order_qty"]) == int(row_on["recommended_order_qty"])
+    assert int(row_off["order_qty_if_transfers_approved"]) < int(row_off["recommended_order_qty"])
+    assert int(row_off["headline_order_qty"]) == int(row_off["recommended_order_qty"])
+    assert int(row_on["headline_order_qty"]) == int(row_on["order_qty_if_transfers_approved"])
 
 
-def test_gap_pairs_marked_order_now_and_transfer_covered_marked_no_order() -> None:
-    """Unmet gap pairs become 'Order now' with raised urgency; covered pairs get qty 0."""
+def test_fulfilment_paths_for_gap_medium_and_transfer_covered_pairs() -> None:
+    """Verify all 3 fulfilment paths and that transfer-covered pairs never show 0 backup order."""
     ref = pd.Timestamp("2026-12-06")
-    medicines = _make_medicines(lead_time=5, moq=50, unit_cost_inr=10.0)
+    medicines = _make_medicines(lead_time=10, moq=50, unit_cost_inr=10.0)
     stockouts = pd.DataFrame(
         [
-            # Pair 1: Medium risk with unmet gap -> urgency raised from Planned to This week.
+            # 1. Critical gap pair -> Order now: no transfer feasible
             {
                 "facility_id": "FAC-GAP",
                 "facility_name": "Gap Clinic",
@@ -236,16 +216,35 @@ def test_gap_pairs_marked_order_now_and_transfer_covered_marked_no_order() -> No
                 "medicine_name": "Test Med",
                 "category": "Antibiotic",
                 "criticality": "Critical",
-                "usable_stock": 20,
+                "usable_stock": 4,
                 "avg_daily_demand": 1.0,
                 "demand_std": 0.2,
-                "days_of_supply": 20.0,
-                "days_until_stockout": 20.0,
-                "predicted_stockout_date": (ref + timedelta(days=20)).strftime("%Y-%m-%d"),
-                "risk_level": "Medium",
+                "days_of_supply": 4.0,
+                "days_until_stockout": 4.0,
+                "predicted_stockout_date": (ref + timedelta(days=4)).strftime("%Y-%m-%d"),
+                "risk_level": "Critical",
                 "reason": "Shortage.",
             },
-            # Pair 2: Critical risk fully covered by transfer (not in unmet_gaps_df) -> qty 0.
+            # 2. Medium risk with no transfer -> Order: transfer not applicable (Medium risk)
+            {
+                "facility_id": "FAC-MED",
+                "facility_name": "Medium Clinic",
+                "region": "North",
+                "facility_type": "Primary Clinic",
+                "medicine_id": "MED-T",
+                "medicine_name": "Test Med",
+                "category": "Antibiotic",
+                "criticality": "Critical",
+                "usable_stock": 20,
+                "avg_daily_demand": 2.5,
+                "demand_std": 0.3,
+                "days_of_supply": 8.0,
+                "days_until_stockout": 16.0,
+                "predicted_stockout_date": (ref + timedelta(days=16)).strftime("%Y-%m-%d"),
+                "risk_level": "Medium",
+                "reason": "Medium risk.",
+            },
+            # 3. Critical risk fully covered by transfer -> Transfer proposed: backup order shown
             {
                 "facility_id": "FAC-COV",
                 "facility_name": "Covered Clinic",
@@ -281,7 +280,10 @@ def test_gap_pairs_marked_order_now_and_transfer_covered_marked_no_order() -> No
         ]
     )
     gaps = pd.DataFrame(
-        [{"facility_id": "FAC-GAP", "medicine_id": "MED-T", "unmet_deficit_units": 10}]
+        [
+            {"facility_id": "FAC-GAP", "medicine_id": "MED-T", "unmet_deficit_units": 26},
+            {"facility_id": "FAC-MED", "medicine_id": "MED-T", "unmet_deficit_units": 55},
+        ]
     )
 
     recs = generate_procurement_recommendations(
@@ -289,21 +291,79 @@ def test_gap_pairs_marked_order_now_and_transfer_covered_marked_no_order() -> No
     ).set_index("facility_id")
 
     assert recs.loc["FAC-GAP", "fulfilment_path"] == FULFILMENT_ORDER_GAP
-    assert recs.loc["FAC-GAP", "urgency"] == "This week"
-    assert int(recs_off := recs.loc["FAC-GAP", "recommended_order_qty"]) > 0
-    assert recs_off % 50 == 0
+    assert int(recs.loc["FAC-GAP", "recommended_order_qty"]) > 0
 
-    assert recs.loc["FAC-COV", "fulfilment_path"] == FULFILMENT_TRANSFER_COVERED
-    assert int(recs.loc["FAC-COV", "recommended_order_qty"]) == 0
-    assert float(recs.loc["FAC-COV", "estimated_cost_inr"]) == 0.0
+    assert recs.loc["FAC-MED", "fulfilment_path"] == FULFILMENT_MEDIUM_NOT_APPLICABLE
+    assert int(recs.loc["FAC-MED", "recommended_order_qty"]) > 0
+
+    assert recs.loc["FAC-COV", "fulfilment_path"] == FULFILMENT_TRANSFER_BACKUP
+    assert int(recs.loc["FAC-COV", "recommended_order_qty"]) > 0
+    assert int(recs.loc["FAC-COV", "headline_order_qty"]) == int(
+        recs.loc["FAC-COV", "recommended_order_qty"]
+    )
+    assert int(recs.loc["FAC-COV", "order_qty_if_transfers_approved"]) == 0
 
 
-def test_late_order_flag_and_gap_days() -> None:
-    """If lead time > days_until_stockout, set expected_gap_days and warning in reason."""
+def test_late_order_flag_and_high_value_order_review_note() -> None:
+    """Verify late-order flag warning and >10% high-value review flag in reason."""
     ref = pd.Timestamp("2026-12-06")
-    medicines = _make_medicines(lead_time=10, moq=50, unit_cost_inr=20.0)
-    stockouts = _make_stockout_row(
-        ref, usable_stock=8, avg_daily=2.0, demand_std=0.5, days_out=4.0, risk_level="Critical"
+    medicines = pd.DataFrame(
+        [
+            ("MED-EXP", "Expensive Med", "Cold-Chain", True, "vials", 1000.0, "Critical", 10, 50, 180),
+            ("MED-CHP", "Cheap Med", "Analgesic", False, "tablets", 1.0, "High", 5, 50, 365),
+        ],
+        columns=[
+            "medicine_id",
+            "medicine_name",
+            "category",
+            "cold_chain_required",
+            "unit",
+            "unit_cost_inr",
+            "criticality",
+            "supplier_lead_time_days",
+            "min_order_qty",
+            "shelf_life_days",
+        ],
+    )
+    stockouts = pd.DataFrame(
+        [
+            {
+                "facility_id": "FAC-1",
+                "facility_name": "Clinic 1",
+                "region": "North",
+                "facility_type": "Primary Clinic",
+                "medicine_id": "MED-EXP",
+                "medicine_name": "Expensive Med",
+                "category": "Cold-Chain",
+                "criticality": "Critical",
+                "usable_stock": 8,
+                "avg_daily_demand": 2.0,
+                "demand_std": 0.5,
+                "days_of_supply": 4.0,
+                "days_until_stockout": 4.0,
+                "predicted_stockout_date": (ref + timedelta(days=4)).strftime("%Y-%m-%d"),
+                "risk_level": "Critical",
+                "reason": "Shortage.",
+            },
+            {
+                "facility_id": "FAC-1",
+                "facility_name": "Clinic 1",
+                "region": "North",
+                "facility_type": "Primary Clinic",
+                "medicine_id": "MED-CHP",
+                "medicine_name": "Cheap Med",
+                "category": "Analgesic",
+                "criticality": "High",
+                "usable_stock": 5,
+                "avg_daily_demand": 2.0,
+                "demand_std": 0.5,
+                "days_of_supply": 2.5,
+                "days_until_stockout": 2.5,
+                "predicted_stockout_date": (ref + timedelta(days=3)).strftime("%Y-%m-%d"),
+                "risk_level": "Critical",
+                "reason": "Shortage.",
+            },
+        ]
     )
     empty_po = pd.DataFrame(
         columns=["order_id", "facility_id", "medicine_id", "quantity_ordered", "expected_arrival_date", "status"]
@@ -311,15 +371,21 @@ def test_late_order_flag_and_gap_days() -> None:
 
     recs = generate_procurement_recommendations(
         stockouts, medicines, empty_po, pd.DataFrame(), reference_date=ref
-    )
-    row = recs.iloc[0]
+    ).set_index("medicine_id")
 
-    assert bool(row["late_order_flag"]) is True
-    assert float(row["expected_gap_days"]) == 6.0
+    exp_row = recs.loc["MED-EXP"]
+    assert bool(exp_row["late_order_flag"]) is True
+    assert float(exp_row["expected_gap_days"]) == 6.0
     assert (
         "Order will arrive after stockout: bridge with a transfer or an expedited order"
-        in str(row["reason"])
+        in str(exp_row["reason"])
     )
+    assert bool(exp_row["high_value_flag"]) is True
+    assert "High-value order: review before approving" in str(exp_row["reason"])
+
+    chp_row = recs.loc["MED-CHP"]
+    assert bool(chp_row["high_value_flag"]) is False
+    assert "High-value order: review before approving" not in str(chp_row["reason"])
 
 
 def test_no_recommendation_when_stock_is_ample_and_inputs_unmutated() -> None:

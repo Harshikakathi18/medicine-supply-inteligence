@@ -97,6 +97,7 @@ def _diagnose_gap_reason(
     expiry_risk_df: pd.DataFrame,
     facilities_df: pd.DataFrame,
     medicines_df: pd.DataFrame,
+    donor_allocated_to: dict[tuple[str, str], list[tuple[str, int]]],
     max_distance_km: float,
     cold_chain_max_distance_km: float,
     min_remaining_shelf_life_days: int,
@@ -156,24 +157,26 @@ def _diagnose_gap_reason(
                 & (med_batches["days_to_expiry"] > min_remaining_shelf_life_days)
             ).any()
         )
-        surplus_30 = src_usable - math.ceil(30 * src_demand)
-        surplus_21 = src_usable - math.ceil(21 * src_demand)
+        allocs = donor_allocated_to.get((src_fac, med_id), [])
 
-        if src_usable <= 0:
-            blocker = "0 usable stock"
-        elif dist > eff_max_dist:
+        if dist > eff_max_dist:
             if cold_chain:
                 blocker = f"beyond {cold_chain_max_distance_km:.0f} km cold-chain cap"
             else:
-                blocker = f"beyond {max_distance_km:.0f} km"
+                blocker = f"beyond {max_distance_km:.0f} km range"
         elif float(transit) >= dest_days_out:
-            blocker = f"arrives in {transit}d after {dest_days_out:.1f}d stockout"
+            blocker = f"beyond {dest_days_out:.1f}d stockout window ({transit}d transit)"
+        elif allocs:
+            top_dest = allocs[0][0]
+            blocker = f"allocated to a more urgent destination: {top_dest}"
         elif src_risk in {"Critical", "High"} and not has_waste:
-            blocker = f"donor is {src_risk} risk"
-        elif surplus_30 <= 0 and not (has_waste and surplus_21 > 0):
+            blocker = f"donor is {src_risk}"
+        elif src_usable - math.ceil(30 * src_demand) <= 0 and not (
+            has_waste and src_usable - math.ceil(21 * src_demand) > 0
+        ):
             blocker = "donor cover exhausted"
         else:
-            blocker = "surplus allocated to higher-priority shortages or capped by expiry"
+            blocker = "donor cover exhausted"
 
         candidate_notes.append((dist, f"{src_fac} ({dist:.0f} km): {blocker}"))
 
@@ -475,6 +478,7 @@ def propose_transfers_with_gaps(
 
     proposals: list[dict[str, object]] = []
     covered_by_dest: dict[tuple[str, str], int] = {}
+    donor_allocated_to: dict[tuple[str, str], list[tuple[str, int]]] = {}
     transfer_counter = 1
 
     for cand in candidates:
@@ -505,6 +509,7 @@ def propose_transfers_with_gaps(
         donor_exported[src_key] += alloc
         batch_remaining[batch_id] -= alloc
         covered_by_dest[(dest_fac, med_id)] = covered_by_dest.get((dest_fac, med_id), 0) + alloc
+        donor_allocated_to.setdefault(src_key, []).append((dest_fac, alloc))
 
         if t_type == EXPIRY_RESCUE:
             batch_waste_remaining[batch_id] -= alloc
@@ -599,6 +604,7 @@ def propose_transfers_with_gaps(
             expiry_risk_df=expiry_risk_df,
             facilities_df=facilities_df,
             medicines_df=medicines_df,
+            donor_allocated_to=donor_allocated_to,
             max_distance_km=max_distance_km,
             cold_chain_max_distance_km=cold_chain_max_distance_km,
             min_remaining_shelf_life_days=min_remaining_shelf_life_days,

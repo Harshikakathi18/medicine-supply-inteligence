@@ -1,9 +1,9 @@
 """Lead-time- and safety-stock-driven procurement recommendation engine.
 
 Pure, typed functions over DataFrames that compute safety stock, reorder points,
-MOQ-rounded order quantities, order deadlines, late-order bridging alerts, and
-fulfilment path classification ("Order now: no transfer feasible",
-"Transfer proposed", or "Order now: routine reorder").
+MOQ-rounded order quantities (both backup without unapproved transfers and
+transfer-adjusted `order_qty_if_transfers_approved`), order deadlines, late-order
+bridging alerts, high-value order reviews, and fulfilment path classification.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ import pandas as pd
 from engine.formatting import format_inr
 
 FULFILMENT_ORDER_GAP = "Order now: no transfer feasible"
-FULFILMENT_TRANSFER_COVERED = "Transfer proposed"
-FULFILMENT_ROUTINE_REORDER = "Order now: routine reorder"
+FULFILMENT_MEDIUM_NOT_APPLICABLE = "Order: transfer not applicable (Medium risk)"
+FULFILMENT_TRANSFER_BACKUP = "Transfer proposed: backup order shown"
 
 URGENCY_RANK: dict[str, int] = {
     "Immediate": 0,
@@ -38,11 +38,11 @@ def _determine_urgency(
     ref_ts: pd.Timestamp,
     risk_level: str,
     late_order_flag: bool,
-    has_unmet_gap: bool,
-    recommended_qty: int,
+    escalate_for_gap: bool,
+    headline_qty: int,
 ) -> str:
     """Classify order urgency into Immediate, This week, or Planned."""
-    if recommended_qty <= 0:
+    if headline_qty <= 0:
         return "Planned"
 
     days_to_order = (order_by_dt - ref_ts).days
@@ -53,9 +53,16 @@ def _determine_urgency(
     else:
         urgency = "Planned"
 
-    if has_unmet_gap:
+    if escalate_for_gap:
         urgency = _raise_urgency(urgency)
     return urgency
+
+
+def _moq_round_up(raw_qty: float, moq: int) -> int:
+    """Round a positive order quantity up to the nearest multiple of MOQ."""
+    if raw_qty <= 0.0:
+        return 0
+    return math.ceil(raw_qty / moq) * moq
 
 
 def _build_procurement_reason(
@@ -69,42 +76,62 @@ def _build_procurement_reason(
     lead_time_days: int,
     safety_stock: float,
     reorder_point: float,
-    recommended_qty: int,
+    recommended_order_qty: int,
+    order_qty_if_transfers_approved: int,
+    headline_order_qty: int,
     estimated_cost_inr: float,
     order_by_str: str,
     fulfilment_path: str,
     late_order_flag: bool,
+    high_value_flag: bool,
 ) -> str:
     """Construct a plain-English explanation with real numbers and INR formatting."""
-    if fulfilment_path == FULFILMENT_TRANSFER_COVERED and recommended_qty == 0:
-        return (
-            f"Proposed inbound transfers ({pending_transfer_in_qty} units) fully cover "
-            f"{facility_name}'s {medicine_name} shortage (usable stock {usable_stock}, "
-            f"demand {avg_daily_demand:.2f}/day); no new purchase order recommended."
+    po_note = f", {inbound_po_qty} inbound PO units" if inbound_po_qty > 0 else ""
+
+    if fulfilment_path == FULFILMENT_TRANSFER_BACKUP:
+        if include_pending_transfers:
+            path_note = (
+                f"Pending transfers ({pending_transfer_in_qty} units) are assumed approved, "
+                f"reducing headline order from backup {recommended_order_qty} to "
+                f"{headline_order_qty} units ({format_inr(estimated_cost_inr)})."
+            )
+        else:
+            path_note = (
+                f"Pending transfers ({pending_transfer_in_qty} units) cover this shortage once approved "
+                f"(reducing order to {order_qty_if_transfers_approved} units); staging backup PO of "
+                f"{recommended_order_qty} units ({format_inr(estimated_cost_inr)}) by {order_by_str}."
+            )
+    elif fulfilment_path == FULFILMENT_MEDIUM_NOT_APPLICABLE:
+        path_note = (
+            f"Transfer not applicable for Medium risk (>14d cover). Order {headline_order_qty} units "
+            f"({format_inr(estimated_cost_inr)}) by {order_by_str}."
+        )
+    else:
+        trf_note = (
+            f" ({pending_transfer_in_qty} pending transfer units reduce order to {order_qty_if_transfers_approved} if approved)"
+            if pending_transfer_in_qty > 0
+            else ""
+        )
+        path_note = (
+            f"No transfer fully resolves this shortage{trf_note}. Order {headline_order_qty} units "
+            f"({format_inr(estimated_cost_inr)}) by {order_by_str}."
         )
 
-    transfer_note = (
-        f", {pending_transfer_in_qty} pending transfer units counted"
-        if include_pending_transfers and pending_transfer_in_qty > 0
-        else ""
-    )
-    po_note = f", {inbound_po_qty} inbound PO units" if inbound_po_qty > 0 else ""
     late_note = (
         " Order will arrive after stockout: bridge with a transfer or an expedited order."
         if late_order_flag
         else ""
     )
-    gap_prefix = (
-        "No transfer fully resolves this shortage. "
-        if fulfilment_path == FULFILMENT_ORDER_GAP
+    high_val_note = (
+        " High-value order: review before approving."
+        if high_value_flag
         else ""
     )
     return (
-        f"{gap_prefix}{facility_name} holds {usable_stock} usable units of {medicine_name}"
-        f"{po_note}{transfer_note} against a reorder point of {reorder_point:.1f} units "
-        f"(safety stock {safety_stock:.1f}, {lead_time_days}d supplier lead time, "
-        f"{avg_daily_demand:.2f}/day demand). Order {recommended_qty} units "
-        f"({format_inr(estimated_cost_inr)}) by {order_by_str}.{late_note}"
+        f"{facility_name} holds {usable_stock} usable units of {medicine_name}{po_note} "
+        f"against a reorder point of {reorder_point:.1f} units (safety stock {safety_stock:.1f}, "
+        f"{lead_time_days}d lead time, {avg_daily_demand:.2f}/day demand). "
+        f"{path_note}{late_note}{high_val_note}"
     )
 
 
@@ -121,20 +148,10 @@ def generate_procurement_recommendations(
 ) -> pd.DataFrame:
     """Generate supplier procurement recommendations using demand, stock, and lead times.
 
-    Args:
-        stockout_risk_df: Output of `predict_stockouts`.
-        medicines_df: Medicine catalog with lead times, MOQ, and `unit_cost_inr`.
-        pending_orders_df: Open purchase orders with `expected_arrival_date`.
-        transfer_proposals_df: Output of `propose_transfers` / `propose_transfers_with_gaps`.
-        reference_date: Snapshot date representing "today".
-        unmet_gaps_df: Optional unmet shortage table from `propose_transfers_with_gaps`.
-        include_pending_transfers: If False (default), unapproved transfers are ignored
-            in net inventory position; if True, they count as inbound stock.
-        service_level_z: Normal z-score for safety stock (1.65 ~ 95% service level).
-        target_cover_days: Target days of supply beyond supplier lead time.
-
-    Returns:
-        DataFrame of procurement recommendations and transfer-covered statuses.
+    `recommended_order_qty` is always computed assuming NO unapproved transfers.
+    `order_qty_if_transfers_approved` gives the reduced quantity if pending transfers
+    are approved. `include_pending_transfers` selects which value drives
+    `headline_order_qty` and `estimated_cost_inr`.
     """
     columns = [
         "facility_id",
@@ -153,10 +170,13 @@ def generate_procurement_recommendations(
         "safety_stock",
         "reorder_point",
         "recommended_order_qty",
+        "order_qty_if_transfers_approved",
+        "headline_order_qty",
         "estimated_cost_inr",
         "order_by_date",
         "expected_gap_days",
         "late_order_flag",
+        "high_value_flag",
         "urgency",
         "fulfilment_path",
         "reason",
@@ -167,7 +187,7 @@ def generate_procurement_recommendations(
     ref_ts = pd.Timestamp(reference_date).normalize()
     med_lookup = medicines_df.set_index("medicine_id").to_dict(orient="index")
 
-    # Aggregate open POs arriving within each medicine's planning horizon.
+    # Aggregate open POs arriving within planning window.
     po_by_pair: dict[tuple[str, str], int] = {}
     if not pending_orders_df.empty:
         po_df = pending_orders_df.copy()
@@ -180,7 +200,7 @@ def generate_procurement_recommendations(
                 key = (str(po["facility_id"]), med_id)
                 po_by_pair[key] = po_by_pair.get(key, 0) + int(po["quantity_ordered"])
 
-    # Aggregate inbound transfer proposal units (excluding Rejected proposals).
+    # Aggregate inbound transfer proposals (excluding Rejected).
     pending_trf_by_pair: dict[tuple[str, str], int] = {}
     approved_trf_by_pair: dict[tuple[str, str], int] = {}
     if not transfer_proposals_df.empty:
@@ -195,11 +215,12 @@ def generate_procurement_recommendations(
             else:
                 pending_trf_by_pair[key] = pending_trf_by_pair.get(key, 0) + qty
 
-    gap_pairs: set[tuple[str, str]] = set()
+    gap_lookup: dict[tuple[str, str], dict[str, object]] = {}
     if unmet_gaps_df is not None and not unmet_gaps_df.empty:
-        gap_pairs = set(zip(unmet_gaps_df["facility_id"], unmet_gaps_df["medicine_id"]))
+        for _, g in unmet_gaps_df.iterrows():
+            gap_lookup[(str(g["facility_id"]), str(g["medicine_id"]))] = g.to_dict()
 
-    rows: list[dict[str, object]] = []
+    draft_rows: list[dict[str, object]] = []
     for _, row in stockout_risk_df.iterrows():
         fac_id = str(row["facility_id"])
         med_id = str(row["medicine_id"])
@@ -224,11 +245,13 @@ def generate_procurement_recommendations(
         inbound_po = po_by_pair.get(key, 0)
         pending_trf = pending_trf_by_pair.get(key, 0)
         approved_trf = approved_trf_by_pair.get(key, 0)
-        counted_trf = approved_trf + (pending_trf if include_pending_transfers else 0)
-        net_position = usable_stock + inbound_po + counted_trf
+
+        net_no_unapproved = usable_stock + inbound_po + approved_trf
+        net_with_pending = net_no_unapproved + pending_trf
 
         is_shortage = risk_level in {"Critical", "High", "Medium"}
-        has_unmet_gap = key in gap_pairs
+        gap_info = gap_lookup.get(key)
+        has_unmet_gap = gap_info is not None
         fully_covered_by_transfer = (
             unmet_gaps_df is not None
             and is_shortage
@@ -236,74 +259,66 @@ def generate_procurement_recommendations(
             and (pending_trf + approved_trf) > 0
         )
 
-        # Skip pairs with ample stock unless a transfer is covering an active shortage.
-        if net_position > reorder_point and not has_unmet_gap and not fully_covered_by_transfer:
+        # Skip ample-stock pairs that are not below reorder point and not active transfer targets.
+        if net_no_unapproved > reorder_point and not has_unmet_gap and not fully_covered_by_transfer:
             continue
 
-        if fully_covered_by_transfer:
-            recommended_qty = 0
-            fulfilment_path = FULFILMENT_TRANSFER_COVERED
-            expected_gap_days = 0.0
-            late_order_flag = False
-        else:
-            target_stock = (avg_daily * (target_cover_days + lead_time)) + safety_stock
-            raw_qty = max(0.0, target_stock - net_position)
-            if raw_qty <= 0.0 and not has_unmet_gap:
-                continue
-            if raw_qty <= 0.0:
-                recommended_qty = 0
-            else:
-                recommended_qty = math.ceil(raw_qty / moq) * moq
+        target_stock = (avg_daily * (target_cover_days + lead_time)) + safety_stock
+        raw_qty_no_trf = max(0.0, target_stock - net_no_unapproved)
+        recommended_order_qty = _moq_round_up(raw_qty_no_trf, moq)
 
-            fulfilment_path = (
-                FULFILMENT_ORDER_GAP if has_unmet_gap else FULFILMENT_ROUTINE_REORDER
-            )
-            if recommended_qty > 0 and float(lead_time) > days_out:
-                late_order_flag = True
-                expected_gap_days = round(float(lead_time) - days_out, 1)
-            else:
-                late_order_flag = False
-                expected_gap_days = 0.0
+        # If pending transfers cover above reorder point, no transfer-adjusted PO is needed.
+        if net_with_pending > reorder_point:
+            order_qty_if_transfers_approved = 0
+        else:
+            raw_qty_with_trf = max(0.0, target_stock - net_with_pending)
+            order_qty_if_transfers_approved = _moq_round_up(raw_qty_with_trf, moq)
+
+        headline_qty = (
+            order_qty_if_transfers_approved if include_pending_transfers else recommended_order_qty
+        )
+
+        # Classify fulfilment path cleanly into the 3 explicit categories.
+        if fully_covered_by_transfer:
+            fulfilment_path = FULFILMENT_TRANSFER_BACKUP
+            escalate_gap = False
+        elif risk_level == "Medium" and (pending_trf + approved_trf) == 0:
+            fulfilment_path = FULFILMENT_MEDIUM_NOT_APPLICABLE
+            escalate_gap = False
+        else:
+            fulfilment_path = FULFILMENT_ORDER_GAP
+            escalate_gap = has_unmet_gap
+
+        if headline_qty == 0 and recommended_order_qty == 0 and not fully_covered_by_transfer:
+            continue
+
+        if headline_qty > 0 and float(lead_time) > days_out:
+            late_order_flag = True
+            expected_gap_days = round(float(lead_time) - days_out, 1)
+        else:
+            late_order_flag = False
+            expected_gap_days = 0.0
 
         stockout_str = row["predicted_stockout_date"]
         if stockout_str is not None and pd.notna(stockout_str):
             stockout_dt = pd.Timestamp(stockout_str).normalize()
         else:
-            est_days = min(3650, round(days_out))
-            stockout_dt = ref_ts + timedelta(days=est_days)
+            stockout_dt = ref_ts + timedelta(days=min(3650, round(days_out)))
 
         order_by_dt = max(ref_ts, stockout_dt - timedelta(days=lead_time))
         order_by_str = order_by_dt.strftime("%Y-%m-%d")
-        estimated_cost_inr = round(recommended_qty * unit_cost_inr, 2)
+        estimated_cost_inr = round(headline_qty * unit_cost_inr, 2)
 
         urgency = _determine_urgency(
             order_by_dt=order_by_dt,
             ref_ts=ref_ts,
             risk_level=risk_level,
             late_order_flag=late_order_flag,
-            has_unmet_gap=has_unmet_gap,
-            recommended_qty=recommended_qty,
+            escalate_for_gap=escalate_gap,
+            headline_qty=headline_qty,
         )
 
-        reason = _build_procurement_reason(
-            facility_name=str(row["facility_name"]),
-            medicine_name=str(row["medicine_name"]),
-            usable_stock=usable_stock,
-            inbound_po_qty=inbound_po,
-            pending_transfer_in_qty=pending_trf + approved_trf,
-            include_pending_transfers=include_pending_transfers,
-            avg_daily_demand=avg_daily,
-            lead_time_days=lead_time,
-            safety_stock=safety_stock,
-            reorder_point=reorder_point,
-            recommended_qty=recommended_qty,
-            estimated_cost_inr=estimated_cost_inr,
-            order_by_str=order_by_str,
-            fulfilment_path=fulfilment_path,
-            late_order_flag=late_order_flag,
-        )
-
-        rows.append(
+        draft_rows.append(
             {
                 "facility_id": fac_id,
                 "facility_name": str(row["facility_name"]),
@@ -320,18 +335,46 @@ def generate_procurement_recommendations(
                 "min_order_qty": moq,
                 "safety_stock": safety_stock,
                 "reorder_point": reorder_point,
-                "recommended_order_qty": recommended_qty,
+                "recommended_order_qty": recommended_order_qty,
+                "order_qty_if_transfers_approved": order_qty_if_transfers_approved,
+                "headline_order_qty": headline_qty,
                 "estimated_cost_inr": estimated_cost_inr,
                 "order_by_date": order_by_str,
                 "expected_gap_days": expected_gap_days,
                 "late_order_flag": late_order_flag,
+                "high_value_flag": False,
                 "urgency": urgency,
                 "fulfilment_path": fulfilment_path,
-                "reason": reason,
+                "reason": "",
             }
         )
 
-    result = pd.DataFrame(rows, columns=columns)
+    total_cost_inr = sum(float(r["estimated_cost_inr"]) for r in draft_rows)
+    for r in draft_rows:
+        high_value = total_cost_inr > 0.0 and float(r["estimated_cost_inr"]) > 0.10 * total_cost_inr
+        r["high_value_flag"] = high_value
+        r["reason"] = _build_procurement_reason(
+            facility_name=str(r["facility_name"]),
+            medicine_name=str(r["medicine_name"]),
+            usable_stock=int(r["usable_stock"]),
+            inbound_po_qty=int(r["inbound_po_qty"]),
+            pending_transfer_in_qty=int(r["pending_transfer_in_qty"]),
+            include_pending_transfers=include_pending_transfers,
+            avg_daily_demand=float(r["avg_daily_demand"]),
+            lead_time_days=int(r["supplier_lead_time_days"]),
+            safety_stock=float(r["safety_stock"]),
+            reorder_point=float(r["reorder_point"]),
+            recommended_order_qty=int(r["recommended_order_qty"]),
+            order_qty_if_transfers_approved=int(r["order_qty_if_transfers_approved"]),
+            headline_order_qty=int(r["headline_order_qty"]),
+            estimated_cost_inr=float(r["estimated_cost_inr"]),
+            order_by_str=str(r["order_by_date"]),
+            fulfilment_path=str(r["fulfilment_path"]),
+            late_order_flag=bool(r["late_order_flag"]),
+            high_value_flag=high_value,
+        )
+
+    result = pd.DataFrame(draft_rows, columns=columns)
     if not result.empty:
         result["_urg_rank"] = result["urgency"].map(lambda u: URGENCY_RANK.get(str(u), 9))
         result = (
