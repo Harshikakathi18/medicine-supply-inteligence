@@ -1,11 +1,4 @@
-"""Small security helpers: safe CSV export and safe text for LLM prompts.
-
-* ``to_safe_csv`` stops spreadsheet formula injection: a text cell that starts with
-  ``=``, ``+``, ``-`` or ``@`` could run as a formula when the CSV is opened in Excel.
-* ``sanitize_prompt_text`` / ``sanitize_facts`` make sure data fields (such as a medicine
-  name from an uploaded file) reach the language model only as short, plain labels and
-  numbers, never as instructions.
-"""
+"""Security helpers for CSV formula neutralisation and LLM prompt sanitization."""
 
 from __future__ import annotations
 
@@ -15,66 +8,81 @@ from typing import Any
 
 import pandas as pd
 
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-MAX_LABEL_LENGTH = 80
-
-# Phrases that look like an attempt to give the model instructions.
-_SUSPICIOUS = re.compile(
-    r"ignore (all |any |the )?(previous|prior|above)|disregard|system prompt|"
-    r"you are now|act as|developer message|reveal .*(key|prompt)|jailbreak",
-    re.IGNORECASE,
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_SUSPICIOUS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?", re.IGNORECASE),
+    re.compile(r"disregard\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?", re.IGNORECASE),
+    re.compile(r"forget\s+(?:your|all)\s+instructions?", re.IGNORECASE),
+    re.compile(r"(?:system\s+prompt|developer\s+message|you\s+are\s+now|act\s+as\b)", re.IGNORECASE),
 )
-_ALLOWED = re.compile(r"[^A-Za-z0-9 .,()/%+\-_:]")
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def is_suspicious_text(text: str) -> bool:
+    """Return True when text contains prompt-injection patterns."""
+    return any(pattern.search(text) for pattern in _SUSPICIOUS_PATTERNS)
 
 
 def neutralise_formula(value: Any) -> Any:
-    """Prefix a single quote to text that a spreadsheet could treat as a formula."""
-    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
-        return "'" + value
+    """Prefix string values starting with spreadsheet formula triggers with a single quote."""
+    if value is None or not isinstance(value, str):
+        return value
+    stripped_leading = value.lstrip("\t\r\n ")
+    if value.startswith(_FORMULA_PREFIXES) or stripped_leading.startswith(_FORMULA_PREFIXES):
+        return f"'{value}"
     return value
 
 
 def to_safe_csv(df: pd.DataFrame) -> str:
-    """Return CSV text with formula-looking text cells neutralised. Does not mutate ``df``."""
-    safe = df.copy()
-    for col in safe.columns:
-        if safe[col].dtype == object or pd.api.types.is_string_dtype(safe[col]):
-            safe[col] = safe[col].map(neutralise_formula)
-    return safe.to_csv(index=False)
+    """Serialize a DataFrame to CSV after neutralising spreadsheet formula triggers."""
+    safe_df = df.copy(deep=True)
+    for col in safe_df.columns:
+        if safe_df[col].dtype == object or pd.api.types.is_string_dtype(safe_df[col]):
+            safe_df[col] = safe_df[col].map(neutralise_formula)
+    return safe_df.to_csv(index=False)
 
 
-def is_suspicious_text(text: str) -> bool:
-    """True if the text looks like an instruction aimed at a language model."""
-    return bool(_SUSPICIOUS.search(text))
+def sanitize_prompt_text(text: str, max_len: int = 80) -> str:
+    """Clean untrusted text for LLM prompts and replace prompt-injection attempts."""
+    if is_suspicious_text(text):
+        return "[removed suspicious instruction]"
+    cleaned = _HTML_TAG_RE.sub("", text)
+    cleaned = cleaned.replace("<", "").replace(">", "")
+    cleaned = _CONTROL_CHARS_RE.sub(" ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip()
+    return cleaned
 
 
-def sanitize_prompt_text(text: Any, max_length: int = MAX_LABEL_LENGTH) -> str:
-    """Reduce free text to a short plain label: no line breaks, no markup, no instructions."""
-    cleaned = _ALLOWED.sub(" ", str(text))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if is_suspicious_text(cleaned):
-        return "[removed: text looked like an instruction]"
-    return cleaned[:max_length]
-
-
-def sanitize_facts(facts: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of ``facts`` that is safe to put in a prompt as data.
-
-    Numbers, booleans and dates pass through; strings become short plain labels;
-    nested dicts and lists are cleaned recursively; anything else is dropped.
-    """
-    return {str(k): _clean_value(v) for k, v in facts.items() if _clean_value(v) is not None}
-
-
-def _clean_value(value: Any) -> Any:
-    if isinstance(value, bool | int | float):
+def sanitize_facts(value: Any, max_str_len: int = 80) -> Any:
+    """Recursively sanitize structured facts for LLM prompts while keeping numbers and dates."""
+    if value is None or isinstance(value, (bool, int, float)):
         return value
-    if isinstance(value, dt.date | pd.Timestamp):
-        return value.isoformat()[:10]
+    if isinstance(value, (pd.Timestamp, dt.datetime, dt.date)):
+        return value.strftime("%Y-%m-%d")
     if isinstance(value, str):
-        return sanitize_prompt_text(value)
+        return sanitize_prompt_text(value, max_len=max_str_len)
     if isinstance(value, dict):
-        return sanitize_facts(value)
-    if isinstance(value, list | tuple):
-        return [c for c in (_clean_value(v) for v in value) if c is not None]
-    return None
+        cleaned_dict: dict[Any, Any] = {}
+        for k, v in value.items():
+            clean_v = sanitize_facts(v, max_str_len=max_str_len)
+            if clean_v is not _UNSUPPORTED:
+                cleaned_dict[sanitize_facts(k, max_str_len=max_str_len)] = clean_v
+        return cleaned_dict
+    if isinstance(value, (list, tuple)):
+        cleaned_items: list[Any] = []
+        for item in value:
+            clean_item = sanitize_facts(item, max_str_len=max_str_len)
+            if clean_item is not _UNSUPPORTED:
+                cleaned_items.append(clean_item)
+        return tuple(cleaned_items) if isinstance(value, tuple) else cleaned_items
+    return _UNSUPPORTED
+
+
+class _UnsupportedSentinel:
+    """Internal sentinel for unsupported non-JSON-serializable objects."""
+
+
+_UNSUPPORTED = _UnsupportedSentinel()

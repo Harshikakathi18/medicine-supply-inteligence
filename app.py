@@ -21,6 +21,13 @@ from engine.procurement import generate_procurement_recommendations
 from engine.security import to_safe_csv
 from engine.transfers import propose_transfers_with_gaps
 
+# Okabe-Ito color-blind-safe palette
+PALETTE_BLUE = "#0072B2"
+PALETTE_GREEN = "#009E73"
+PALETTE_ORANGE = "#E69F00"
+PALETTE_VERMILION = "#D55E00"
+PALETTE_SLATE = "#334155"
+
 
 @st.cache_data(show_spinner=False)
 def load_sample_datasets_cached() -> dict[str, pd.DataFrame]:
@@ -36,7 +43,7 @@ def run_forecasts_cached(
     use_sample_disk_cache: bool,
     _consumption_df: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Run demand forecasting keyed on datasets_hash; never writes uploaded data to disk."""
+    """Stage 1 cache: demand forecasting keyed on dataset hash, reference date, and horizon."""
     _ = datasets_hash
     return forecast_demand(
         consumption_df=_consumption_df,
@@ -47,52 +54,95 @@ def run_forecasts_cached(
 
 
 @st.cache_data(show_spinner=False)
-def run_supply_pipeline_cached(
+def run_stockouts_cached(
+    datasets_hash: str,
+    ref_date_str: str,
+    horizon_days: int,
+    _forecasts_df: pd.DataFrame,
+    _inventory_df: pd.DataFrame,
+    _medicines_df: pd.DataFrame,
+    _facilities_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Stage 2 cache: stockout prediction keyed on dataset hash, reference date, and horizon."""
+    _ = (datasets_hash, horizon_days)
+    return predict_stockouts(
+        forecasts_df=_forecasts_df,
+        inventory_df=_inventory_df,
+        medicines_df=_medicines_df,
+        facilities_df=_facilities_df,
+        reference_date=pd.Timestamp(ref_date_str),
+    )
+
+
+@st.cache_data(show_spinner=False)
+def run_expiry_cached(
+    datasets_hash: str,
+    ref_date_str: str,
+    horizon_days: int,
+    _forecasts_df: pd.DataFrame,
+    _inventory_df: pd.DataFrame,
+    _medicines_df: pd.DataFrame,
+    _facilities_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Stage 3 cache: FEFO expiry flagging keyed on dataset hash, reference date, and horizon."""
+    _ = (datasets_hash, horizon_days)
+    return flag_expiring_batches(
+        inventory_df=_inventory_df,
+        forecasts_df=_forecasts_df,
+        medicines_df=_medicines_df,
+        facilities_df=_facilities_df,
+        reference_date=pd.Timestamp(ref_date_str),
+    )
+
+
+@st.cache_data(show_spinner=False)
+def run_transfers_cached(
     datasets_hash: str,
     ref_date_str: str,
     horizon_days: int,
     max_distance_km: float,
-    use_sample_disk_cache: bool,
-    _datasets: dict[str, pd.DataFrame],
-) -> dict[str, pd.DataFrame]:
-    """Run forecasting, expiry, and transfer gap engines keyed on active datasets_hash."""
-    ref_ts = pd.Timestamp(ref_date_str)
-    forecasts_df = run_forecasts_cached(
-        datasets_hash=datasets_hash,
-        ref_date_str=ref_date_str,
-        horizon_days=horizon_days,
-        use_sample_disk_cache=use_sample_disk_cache,
-        _consumption_df=_datasets["daily_consumption"],
-    )
-    stockouts_df = predict_stockouts(
-        forecasts_df=forecasts_df,
-        inventory_df=_datasets["inventory_batches"],
-        medicines_df=_datasets["medicines"],
-        facilities_df=_datasets["facilities"],
-        reference_date=ref_ts,
-    )
-    expiry_df = flag_expiring_batches(
-        inventory_df=_datasets["inventory_batches"],
-        forecasts_df=forecasts_df,
-        medicines_df=_datasets["medicines"],
-        facilities_df=_datasets["facilities"],
-        reference_date=ref_ts,
-    )
-    transfers_df, gaps_df = propose_transfers_with_gaps(
-        stockout_risk_df=stockouts_df,
-        expiry_risk_df=expiry_df,
-        facilities_df=_datasets["facilities"],
-        medicines_df=_datasets["medicines"],
-        reference_date=ref_ts,
+    _stockouts_df: pd.DataFrame,
+    _expiry_df: pd.DataFrame,
+    _facilities_df: pd.DataFrame,
+    _medicines_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Stage 4 cache: transfers & gaps keyed on dataset hash, date, horizon, and max distance."""
+    _ = (datasets_hash, horizon_days)
+    return propose_transfers_with_gaps(
+        stockout_risk_df=_stockouts_df,
+        expiry_risk_df=_expiry_df,
+        facilities_df=_facilities_df,
+        medicines_df=_medicines_df,
+        reference_date=pd.Timestamp(ref_date_str),
         max_distance_km=max_distance_km,
     )
-    return {
-        "forecasts": forecasts_df,
-        "stockouts": stockouts_df,
-        "expiry": expiry_df,
-        "transfers": transfers_df,
-        "gaps": gaps_df,
-    }
+
+
+@st.cache_data(show_spinner=False)
+def run_procurement_cached(
+    datasets_hash: str,
+    ref_date_str: str,
+    horizon_days: int,
+    max_distance_km: float,
+    decisions_key: tuple[tuple[str, str], ...],
+    include_pending_transfers: bool,
+    _stockouts_df: pd.DataFrame,
+    _medicines_df: pd.DataFrame,
+    _pending_orders_df: pd.DataFrame,
+    _transfers_df: pd.DataFrame,
+    _gaps_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Stage 5 cache: procurement keyed on upstream keys, approval decisions, and toggle."""
+    _ = (datasets_hash, horizon_days, max_distance_km, decisions_key)
+    return generate_procurement_recommendations(
+        stockout_risk_df=_stockouts_df,
+        medicines_df=_medicines_df,
+        pending_orders_df=_pending_orders_df,
+        transfer_proposals_df=_transfers_df,
+        reference_date=pd.Timestamp(ref_date_str),
+        unmet_gaps_df=_gaps_df,
+        include_pending_transfers=include_pending_transfers,
+    )
 
 
 def _apply_session_transfer_statuses(
@@ -247,7 +297,7 @@ def _render_overview_tab(
 
     col_left, col_right = st.columns([1.25, 1.0])
     with col_left:
-        st.subheader("Stockout Runway Heatmap (Min Days Until Stockout)")
+        st.subheader("Stockout Runway Heatmap")
         if not stockouts_f.empty:
             heat = stockouts_f.pivot_table(
                 index="facility_name",
@@ -256,22 +306,28 @@ def _render_overview_tab(
                 aggfunc="min",
             )
             if heat.empty:
-                st.info("No stockout heatmap values available.")
+                st.info("No stockout heatmap values available for the current filters.")
             else:
                 fig = px.imshow(
                     heat.round(1),
-                    text_auto=True,
+                    text_auto=".1f",
                     aspect="auto",
-                    color_continuous_scale="RdYlGn",
+                    color_continuous_scale="Cividis",
                     zmin=0,
                     zmax=35,
-                    labels={"color": "Days"},
+                    title="Minimum Days Until Stockout by Facility and Category",
+                    labels={"x": "Medicine Category", "y": "Facility", "color": "Days"},
                 )
                 fig.update_layout(
-                    margin={"l": 10, "r": 10, "t": 20, "b": 10},
-                    height=max(220, 80 + 42 * len(heat)),
+                    xaxis_title="Medicine Category",
+                    yaxis_title="Facility",
+                    margin={"l": 10, "r": 10, "t": 45, "b": 10},
+                    height=max(240, 90 + 42 * len(heat)),
                 )
                 st.plotly_chart(fig, width="stretch")
+                st.caption("Lower numbers indicate earlier stockouts; each cell shows minimum days of supply.")
+                with st.expander("View data table", expanded=False):
+                    st.dataframe(heat.round(1).reset_index(), width="stretch", hide_index=True)
         else:
             st.info("No stockout pairs match the active filters.")
 
@@ -280,18 +336,9 @@ def _render_overview_tab(
         if not stockouts_f.empty:
             top5 = stockouts_f.sort_values("days_until_stockout").head(5)
             for _, row in top5.iterrows():
-                badge = (
-                    "🔴"
-                    if row["risk_level"] == "Critical"
-                    else "🟠"
-                    if row["risk_level"] == "High"
-                    else "🟡"
-                    if row["risk_level"] == "Medium"
-                    else "🟢"
-                )
                 st.markdown(
-                    f"{badge} **{row['facility_name']} — {row['medicine_name']}** "
-                    f"(`{row['risk_level']}`, `{row['days_until_stockout']:.1f}d`)  \n"
+                    f"- **[{row['risk_level']}] {row['facility_name']} — {row['medicine_name']}** "
+                    f"(`{row['days_until_stockout']:.1f}d`)  \n"
                     f"{row['reason']}"
                 )
         else:
@@ -339,13 +386,18 @@ def _render_stockout_tab(
 
     st.subheader("Demand Forecast & Projected Depletion Drill-Down")
     pair_options = [
-        (str(r["facility_id"]), str(r["medicine_id"]), f"{r['facility_name']} | {r['medicine_name']} ({r['risk_level']})")
+        (
+            str(r["facility_id"]),
+            str(r["medicine_id"]),
+            f"{r['facility_name']} | {r['medicine_name']} ({r['risk_level']})",
+        )
         for _, r in table_df.iterrows()
     ]
     selected_idx = st.selectbox(
         "Select Facility & Medicine",
         options=list(range(len(pair_options))),
         format_func=lambda idx: pair_options[idx][2],
+        help="Choose a facility-medicine pair to inspect historical dispensing, forecast, and stock depletion.",
         key="stockout_drilldown_select",
     )
     fac_id, med_id, _ = pair_options[selected_idx]
@@ -364,7 +416,6 @@ def _render_stockout_tab(
         fcast["forecast_date"] = pd.to_datetime(fcast["forecast_date"])
         fcast = fcast.sort_values("forecast_date")
 
-    # Simulate projected usable stock along the forecast horizon.
     inv_pair = inventory_df[
         (inventory_df["facility_id"] == fac_id) & (inventory_df["medicine_id"] == med_id)
     ].copy()
@@ -396,7 +447,7 @@ def _render_stockout_tab(
                 y=hist["units_dispensed"],
                 name="Historical Dispensed",
                 mode="lines",
-                line={"color": "#64748b", "width": 1.5},
+                line={"color": PALETTE_SLATE, "width": 1.5},
             ),
             secondary_y=False,
         )
@@ -407,7 +458,7 @@ def _render_stockout_tab(
                 y=fcast["predicted_daily_demand"],
                 name="Forecasted Daily Demand",
                 mode="lines",
-                line={"color": "#2563eb", "width": 2.5},
+                line={"color": PALETTE_BLUE, "width": 2.5},
             ),
             secondary_y=False,
         )
@@ -417,7 +468,7 @@ def _render_stockout_tab(
                 y=proj_stock,
                 name="Projected Usable Stock",
                 mode="lines",
-                line={"color": "#dc2626", "width": 2.5, "dash": "dash"},
+                line={"color": PALETTE_VERMILION, "width": 2.5, "dash": "dash"},
             ),
             secondary_y=True,
         )
@@ -428,19 +479,46 @@ def _render_stockout_tab(
         fig.add_vline(
             x=stockout_ms,
             line_dash="dot",
-            line_color="#b91c1c",
+            line_color=PALETTE_VERMILION,
             annotation_text=f"Stockout ({stockout_str})",
         )
 
-    fig.update_yaxes(title_text="Daily Units", secondary_y=False)
-    fig.update_yaxes(title_text="Projected Stock (Units)", secondary_y=True)
+    fig.update_xaxes(title_text="Date")
+    fig.update_yaxes(title_text="Daily Dispensed / Forecast (Units)", secondary_y=False)
+    fig.update_yaxes(title_text="Projected Usable Stock (Units)", secondary_y=True)
     fig.update_layout(
-        margin={"l": 10, "r": 10, "t": 30, "b": 10},
+        title=f"Demand & Inventory Trajectory: {pair_row['facility_name']} — {pair_row['medicine_name']}",
+        margin={"l": 10, "r": 10, "t": 45, "b": 10},
         height=400,
         legend={"orientation": "h", "y": 1.12},
     )
     st.plotly_chart(fig, width="stretch")
-    st.caption(f"Assumptions: {pair_row['forecast_confidence']} | Usable stock: {pair_row['usable_stock']} units")
+    st.caption(
+        f"Solid blue shows forecasted daily demand ({pair_row['forecast_confidence']}); "
+        f"dashed vermilion shows projected usable stock depleting under FEFO."
+    )
+
+    drill_rows: list[dict[str, Any]] = []
+    for _, hr in hist.iterrows():
+        drill_rows.append(
+            {
+                "date": pd.Timestamp(hr["date"]).strftime("%Y-%m-%d"),
+                "series": "Historical Dispensed",
+                "daily_units": float(hr["units_dispensed"]),
+                "projected_usable_stock": None,
+            }
+        )
+    for (_, fr), p_stk in zip(fcast.iterrows(), proj_stock):
+        drill_rows.append(
+            {
+                "date": pd.Timestamp(fr["forecast_date"]).strftime("%Y-%m-%d"),
+                "series": "Forecast",
+                "daily_units": float(fr["predicted_daily_demand"]),
+                "projected_usable_stock": p_stk,
+            }
+        )
+    with st.expander("View data table", expanded=False):
+        st.dataframe(pd.DataFrame(drill_rows), width="stretch", hide_index=True)
 
 
 def _render_expiry_tab(expiry_f: pd.DataFrame) -> None:
@@ -477,11 +555,27 @@ def _render_expiry_tab(expiry_f: pd.DataFrame) -> None:
         x="expiry_tier",
         y=["value_at_risk_inr", "written_off_value_inr"],
         barmode="group",
-        labels={"value": "INR", "expiry_tier": "Expiry Tier", "variable": "Metric"},
+        text_auto=".2s",
+        color_discrete_map={
+            "value_at_risk_inr": PALETTE_BLUE,
+            "written_off_value_inr": PALETTE_VERMILION,
+        },
+        labels={"value": "Value (INR)", "expiry_tier": "Expiry Tier", "variable": "Metric"},
         title="Preventable Value at Risk vs. Already-Expired Write-Off Value (INR)",
     )
-    fig.update_layout(margin={"l": 10, "r": 10, "t": 40, "b": 10}, height=320)
+    fig.update_layout(
+        xaxis_title="Expiry Tier",
+        yaxis_title="Value (INR)",
+        margin={"l": 10, "r": 10, "t": 45, "b": 10},
+        height=330,
+    )
     st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "Blue bars show preventable expiry risk for batches still within shelf life; "
+        "vermilion bars show already-expired quarantine value."
+    )
+    with st.expander("View data table", expanded=False):
+        st.dataframe(summary, width="stretch", hide_index=True)
 
     view = expiry_f.copy()
     view["value_at_risk"] = view["value_at_risk_inr"].map(lambda v: format_inr(float(v), decimals=2))
@@ -511,12 +605,15 @@ def _render_redistribution_tab(
     role: str,
 ) -> None:
     """Render regional map (no Mapbox token), grouped proposals, approvals, CSV export, and gaps."""
-    st.subheader("Inter-Facility Transfer Network (No Mapbox Token Required)")
+    st.subheader("Inter-Facility Transfer Network")
     fac_map = facilities_df.set_index("facility_id").to_dict(orient="index")
 
     fig = go.Figure()
     if not grouped_trf_f.empty:
-        for t_type, color in [("Expiry rescue", "#16a34a"), ("Shortage cover", "#2563eb")]:
+        for t_type, color, dash in [
+            ("Expiry rescue", PALETTE_GREEN, "solid"),
+            ("Shortage cover", PALETTE_BLUE, "dot"),
+        ]:
             sub = grouped_trf_f[grouped_trf_f["transfer_type"] == t_type]
             lats: list[float | None] = []
             lons: list[float | None] = []
@@ -532,7 +629,7 @@ def _render_redistribution_tab(
                         lat=lats,
                         lon=lons,
                         mode="lines",
-                        line={"width": 2, "color": color},
+                        line={"width": 2.2, "color": color, "dash": dash},
                         name=t_type,
                         hoverinfo="skip",
                     )
@@ -546,7 +643,7 @@ def _render_redistribution_tab(
                 text=facilities_df["facility_name"] + " (" + facilities_df["region"] + ")",
                 mode="markers+text",
                 textposition="top center",
-                marker={"size": 10, "color": "#0f172a"},
+                marker={"size": 10, "color": PALETTE_SLATE},
                 name="Facilities",
             )
         )
@@ -567,15 +664,48 @@ def _render_redistribution_tab(
             showcountries=True,
             countrycolor="#cbd5e1",
         )
-    fig.update_layout(margin={"l": 10, "r": 10, "t": 10, "b": 10}, height=360)
+    fig.update_layout(
+        title="Proposed Inter-Facility Redistribution Routes (Longitude / Latitude)",
+        margin={"l": 10, "r": 10, "t": 40, "b": 10},
+        height=370,
+    )
     st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "Solid green lines indicate Expiry rescue routes; dotted blue lines indicate Shortage cover routes."
+    )
+    with st.expander("View data table", expanded=False):
+        if grouped_trf_f.empty:
+            st.dataframe(
+                facilities_df[["facility_id", "facility_name", "region", "latitude", "longitude"]],
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.dataframe(
+                grouped_trf_f[
+                    [
+                        "transfer_id",
+                        "transfer_type",
+                        "source_facility_name",
+                        "dest_facility_name",
+                        "medicine_name",
+                        "total_qty",
+                        "distance_km",
+                        "status",
+                    ]
+                ],
+                width="stretch",
+                hide_index=True,
+            )
 
     if grouped_trf_f.empty:
         st.info("No feasible transfer proposals for the active filters.")
     else:
         is_manager = role == "Supply Manager"
         if not is_manager:
-            st.info("Read-only view (Pharmacist). Switch sidebar role to **Supply Manager** to approve or reject proposals.")
+            st.info(
+                "Read-only view (Pharmacist). Switch sidebar role to **Supply Manager** to approve or reject proposals."
+            )
 
         summary_view = grouped_trf_f.copy()
         summary_view["waste_prevented"] = summary_view["waste_prevented_inr"].map(
@@ -611,10 +741,20 @@ def _render_redistribution_tab(
                 f"(`{row['distance_km']:.1f} km`, `{row['estimated_transit_days']}d` transit, arrives `{row['estimated_arrival_date']}`)  \n"
                 f"*{row['reason']}*"
             )
-            if c_app.button("Approve", key=f"approve_{tid}", disabled=not is_manager):
+            if c_app.button(
+                "Approve",
+                key=f"approve_{tid}",
+                disabled=not is_manager,
+                help="Approve this transfer proposal (Supply Manager only).",
+            ):
                 decisions[tid] = "Approved"
                 st.rerun()
-            if c_rej.button("Reject", key=f"reject_{tid}", disabled=not is_manager):
+            if c_rej.button(
+                "Reject",
+                key=f"reject_{tid}",
+                disabled=not is_manager,
+                help="Reject this transfer proposal (Supply Manager only).",
+            ):
                 decisions[tid] = "Rejected"
                 st.rerun()
 
@@ -625,6 +765,7 @@ def _render_redistribution_tab(
             file_name="approved_transfers.csv",
             mime="text/csv",
             disabled=approved_rows.empty,
+            help="Export approved transfer rows for dispatch execution.",
         )
 
     with st.expander(f"Unmet Shortage Gaps ({len(gaps_f)})", expanded=False):
@@ -664,17 +805,36 @@ def _render_procurement_tab(
     )
     st.caption(f"Planning Mode: {mode_label}")
 
-    cost_by_urg = procurement_f.groupby("urgency", as_index=False)["estimated_cost_inr"].sum()
+    cost_by_urg = procurement_f.groupby("urgency", as_index=False).agg(
+        orders=("medicine_id", "count"),
+        total_units=("headline_order_qty", "sum"),
+        estimated_cost_inr=("estimated_cost_inr", "sum"),
+    )
     fig = px.bar(
         cost_by_urg,
         x="urgency",
         y="estimated_cost_inr",
         color="urgency",
+        text_auto=".2s",
+        color_discrete_map={
+            "Immediate": PALETTE_VERMILION,
+            "This week": PALETTE_ORANGE,
+            "Planned": PALETTE_BLUE,
+        },
         labels={"estimated_cost_inr": "Estimated Cost (INR)", "urgency": "Urgency"},
         title="Recommended Procurement Spend by Urgency (INR)",
     )
-    fig.update_layout(margin={"l": 10, "r": 10, "t": 40, "b": 10}, height=300, showlegend=False)
+    fig.update_layout(
+        xaxis_title="Order Urgency",
+        yaxis_title="Estimated Cost (INR)",
+        margin={"l": 10, "r": 10, "t": 45, "b": 10},
+        height=310,
+        showlegend=False,
+    )
     st.plotly_chart(fig, width="stretch")
+    st.caption("Total INR procurement spend grouped by order urgency under the active transfer assumption.")
+    with st.expander("View data table", expanded=False):
+        st.dataframe(cost_by_urg, width="stretch", hide_index=True)
 
     view = procurement_f.copy()
     view["estimated_cost"] = view["estimated_cost_inr"].map(lambda v: format_inr(float(v), decimals=2))
@@ -702,6 +862,7 @@ def _render_procurement_tab(
         data=to_safe_csv(procurement_f).encode("utf-8"),
         file_name="procurement_recommendations.csv",
         mime="text/csv",
+        help="Export the filtered supplier purchase order recommendations as CSV.",
     )
 
 
@@ -720,13 +881,18 @@ def _render_ai_insights_tab(
         return
 
     pairs = [
-        (str(r["facility_id"]), str(r["medicine_id"]), f"{r['facility_name']} | {r['medicine_name']} ({r['risk_level']})")
+        (
+            str(r["facility_id"]),
+            str(r["medicine_id"]),
+            f"{r['facility_name']} | {r['medicine_name']} ({r['risk_level']})",
+        )
         for _, r in stockouts_f.sort_values("days_until_stockout").iterrows()
     ]
     idx = st.selectbox(
         "Select Facility & Medicine to Explain",
         options=list(range(len(pairs))),
         format_func=lambda i: pairs[i][2],
+        help="Pick any facility-medicine pair to view a plain-English root cause and action plan.",
         key="ai_insights_pair_select",
     )
     fac_id, med_id, _ = pairs[idx]
@@ -747,7 +913,11 @@ def _render_ai_insights_tab(
     gemini_cache: dict[tuple[str, str], dict[str, str]] = st.session_state.setdefault(
         "gemini_insights", {}
     )
-    if st.button("Rephrase with Gemini", key="gemini_rephrase_btn"):
+    if st.button(
+        "Rephrase with Gemini",
+        key="gemini_rephrase_btn",
+        help="Optionally rephrase the deterministic narrative using GEMINI_API_KEY (falls back automatically if unset or altered).",
+    ):
         facts = {"facility_id": fac_id, "medicine_id": med_id}
         gemini_cache[(fac_id, med_id)] = {
             "why": rephrase_with_gemini(facts, insight["why"]),
@@ -791,7 +961,9 @@ def main() -> None:
         layout="wide",
     )
     st.title("AI Medicine Supply Intelligence Platform")
-    st.caption("Last-mile stockout forecasting, FEFO expiry rescue, transit-aware transfers, and INR procurement planning.")
+    st.caption(
+        "Last-mile stockout forecasting, FEFO expiry rescue, transit-aware transfers, and INR procurement planning."
+    )
 
     _init_data_session_state()
     sample_datasets = load_sample_datasets_cached()
@@ -808,13 +980,42 @@ def main() -> None:
         )
 
         with st.expander("Upload Real Data (CSV)", expanded=False):
-            up_fac = st.file_uploader("facilities.csv", type=["csv"], key="upload_facilities")
-            up_med = st.file_uploader("medicines.csv", type=["csv"], key="upload_medicines")
-            up_inv = st.file_uploader("inventory_batches.csv", type=["csv"], key="upload_inventory")
-            up_cons = st.file_uploader("daily_consumption.csv", type=["csv"], key="upload_consumption")
-            up_po = st.file_uploader("pending_orders.csv (optional)", type=["csv"], key="upload_pending")
+            up_fac = st.file_uploader(
+                "facilities.csv",
+                type=["csv"],
+                help="Required columns: facility_id, facility_name, facility_type, region, latitude, longitude.",
+                key="upload_facilities",
+            )
+            up_med = st.file_uploader(
+                "medicines.csv",
+                type=["csv"],
+                help="Required columns: medicine_id, medicine_name, category, cold_chain_required, unit_cost_inr, criticality, supplier_lead_time_days, min_order_qty.",
+                key="upload_medicines",
+            )
+            up_inv = st.file_uploader(
+                "inventory_batches.csv",
+                type=["csv"],
+                help="Required columns: batch_id, facility_id, medicine_id, quantity_on_hand, received_date, expiry_date.",
+                key="upload_inventory",
+            )
+            up_cons = st.file_uploader(
+                "daily_consumption.csv",
+                type=["csv"],
+                help="Required columns: date, facility_id, medicine_id, units_dispensed.",
+                key="upload_consumption",
+            )
+            up_po = st.file_uploader(
+                "pending_orders.csv (optional)",
+                type=["csv"],
+                help="Optional open purchase orders: order_id, facility_id, medicine_id, quantity_ordered, expected_arrival_date.",
+                key="upload_pending",
+            )
 
-            if st.button("Load Uploaded CSVs", key="load_uploaded_btn"):
+            if st.button(
+                "Load Uploaded CSVs",
+                key="load_uploaded_btn",
+                help="Validate all uploaded CSVs in memory and switch the dashboard to them if valid.",
+            ):
                 uploaded_map = {
                     "facilities": up_fac,
                     "medicines": up_med,
@@ -836,7 +1037,11 @@ def main() -> None:
                     st.rerun()
 
         col_btn1, col_btn2 = st.columns(2)
-        if col_btn1.button("Use sample data", key="use_sample_data_btn"):
+        if col_btn1.button(
+            "Use sample data",
+            key="use_sample_data_btn",
+            help="Switch back to the built-in simulated dataset.",
+        ):
             sample = load_sample_datasets_cached()
             st.session_state["active_datasets"] = sample
             st.session_state["data_source"] = "Sample data"
@@ -848,7 +1053,11 @@ def main() -> None:
             st.session_state["last_uploaded_hash"] = compute_datasets_hash(sample)
             st.rerun()
 
-        if col_btn2.button("Regenerate data", key="regenerate_data_btn"):
+        if col_btn2.button(
+            "Regenerate data",
+            key="regenerate_data_btn",
+            help="Regenerate the simulated CSVs with the default seed and clear cached results.",
+        ):
             generate_all_data()
             st.cache_data.clear()
             sample = load_sample_datasets_cached()
@@ -875,6 +1084,7 @@ def main() -> None:
                     data=to_safe_csv(sample_datasets[table_name]).encode("utf-8"),
                     file_name=f"{table_name}.csv",
                     mime="text/csv",
+                    help=f"Download {table_name}.csv schema template with sample rows.",
                     key=f"tpl_{table_name}",
                 )
 
@@ -915,11 +1125,13 @@ def main() -> None:
             "User Role",
             options=["Pharmacist", "Supply Manager"],
             index=0,
+            help="Only Supply Manager can approve or reject redistribution proposals.",
             key="role_selector",
         )
         ref_date_val: date = st.date_input(
             "Reference Date",
             value=st.session_state.get("ref_date_input", default_ref),
+            help="Planning date representing today for stockout, expiry, and transfer calculations.",
             key="ref_date_input",
         )
         horizon_days = st.slider(
@@ -928,6 +1140,7 @@ def main() -> None:
             max_value=60,
             value=30,
             step=1,
+            help="Number of future days to forecast demand and simulate FEFO depletion.",
             key="horizon_days_slider",
         )
         max_distance_km = st.slider(
@@ -936,11 +1149,13 @@ def main() -> None:
             max_value=500,
             value=250,
             step=10,
+            help="Maximum road distance for standard transfers (cold-chain items remain capped at 120 km).",
             key="max_distance_slider",
         )
         include_pending_transfers = st.checkbox(
             "Assume pending transfers are approved",
             value=False,
+            help="When off (default), procurement ignores unapproved transfers and stages backup orders.",
             key="include_pending_transfers_toggle",
         )
 
@@ -950,6 +1165,7 @@ def main() -> None:
             "Region",
             options=all_regions,
             default=all_regions,
+            help="Filter facilities by geographic region.",
             key="filter_regions",
         )
         region_facs = facilities_df[facilities_df["region"].isin(selected_regions)]
@@ -958,6 +1174,7 @@ def main() -> None:
             "Facility",
             options=fac_options,
             default=fac_options,
+            help="Filter dashboard views to specific facilities.",
             key="filter_facilities",
         )
 
@@ -966,6 +1183,7 @@ def main() -> None:
             "Medicine Category",
             options=all_categories,
             default=all_categories,
+            help="Filter by therapeutic or storage category.",
             key="filter_categories",
         )
         all_criticalities = sorted(medicines_df["criticality"].astype(str).unique().tolist())
@@ -973,35 +1191,68 @@ def main() -> None:
             "Criticality",
             options=all_criticalities,
             default=all_criticalities,
+            help="Filter medicines by clinical criticality tier.",
             key="filter_criticalities",
         )
 
-    st.caption(
-        f"Data source: **{data_source}** · {_format_dataset_counts(active_datasets)}"
-    )
+    st.caption(f"Data source: **{data_source}** · {_format_dataset_counts(active_datasets)}")
 
     ref_date_str = ref_date_val.strftime("%Y-%m-%d")
     ref_ts = pd.Timestamp(ref_date_str)
+    use_disk_cache = data_source == "Sample data"
 
-    pipeline = run_supply_pipeline_cached(
+    forecasts_df = run_forecasts_cached(
+        datasets_hash=datasets_hash,
+        ref_date_str=ref_date_str,
+        horizon_days=horizon_days,
+        use_sample_disk_cache=use_disk_cache,
+        _consumption_df=consumption_df,
+    )
+    stockouts_df = run_stockouts_cached(
+        datasets_hash=datasets_hash,
+        ref_date_str=ref_date_str,
+        horizon_days=horizon_days,
+        _forecasts_df=forecasts_df,
+        _inventory_df=inventory_df,
+        _medicines_df=medicines_df,
+        _facilities_df=facilities_df,
+    )
+    expiry_df = run_expiry_cached(
+        datasets_hash=datasets_hash,
+        ref_date_str=ref_date_str,
+        horizon_days=horizon_days,
+        _forecasts_df=forecasts_df,
+        _inventory_df=inventory_df,
+        _medicines_df=medicines_df,
+        _facilities_df=facilities_df,
+    )
+    transfers_df, gaps_df = run_transfers_cached(
         datasets_hash=datasets_hash,
         ref_date_str=ref_date_str,
         horizon_days=horizon_days,
         max_distance_km=float(max_distance_km),
-        use_sample_disk_cache=(data_source == "Sample data"),
-        _datasets=active_datasets,
+        _stockouts_df=stockouts_df,
+        _expiry_df=expiry_df,
+        _facilities_df=facilities_df,
+        _medicines_df=medicines_df,
     )
 
     decisions: dict[str, str] = st.session_state.setdefault("transfer_decisions", {})
-    transfers_with_status = _apply_session_transfer_statuses(pipeline["transfers"], decisions)
-    procurement_df = generate_procurement_recommendations(
-        stockout_risk_df=pipeline["stockouts"],
-        medicines_df=medicines_df,
-        pending_orders_df=pending_orders_df,
-        transfer_proposals_df=transfers_with_status,
-        reference_date=ref_ts,
-        unmet_gaps_df=pipeline["gaps"],
+    transfers_with_status = _apply_session_transfer_statuses(transfers_df, decisions)
+    decisions_key = tuple(sorted(decisions.items()))
+
+    procurement_df = run_procurement_cached(
+        datasets_hash=datasets_hash,
+        ref_date_str=ref_date_str,
+        horizon_days=horizon_days,
+        max_distance_km=float(max_distance_km),
+        decisions_key=decisions_key,
         include_pending_transfers=include_pending_transfers,
+        _stockouts_df=stockouts_df,
+        _medicines_df=medicines_df,
+        _pending_orders_df=pending_orders_df,
+        _transfers_df=transfers_with_status,
+        _gaps_df=gaps_df,
     )
 
     selected_fac_ids = set(
@@ -1014,9 +1265,9 @@ def main() -> None:
         ]["medicine_id"]
     )
 
-    stockouts_f = _filter_pair_df(pipeline["stockouts"], selected_fac_ids, selected_med_ids)
-    expiry_f = _filter_pair_df(pipeline["expiry"], selected_fac_ids, selected_med_ids)
-    gaps_f = _filter_pair_df(pipeline["gaps"], selected_fac_ids, selected_med_ids)
+    stockouts_f = _filter_pair_df(stockouts_df, selected_fac_ids, selected_med_ids)
+    expiry_f = _filter_pair_df(expiry_df, selected_fac_ids, selected_med_ids)
+    gaps_f = _filter_pair_df(gaps_df, selected_fac_ids, selected_med_ids)
     procurement_f = _filter_pair_df(procurement_df, selected_fac_ids, selected_med_ids)
 
     if transfers_with_status.empty:
@@ -1047,8 +1298,8 @@ def main() -> None:
             expiry_f=expiry_f,
             grouped_trf_f=grouped_trf_f,
             procurement_f=procurement_f,
-            all_stockouts=pipeline["stockouts"],
-            all_expiry=pipeline["expiry"],
+            all_stockouts=stockouts_df,
+            all_expiry=expiry_df,
             all_transfers=transfers_with_status,
             all_procurement=procurement_df,
         )
@@ -1056,7 +1307,7 @@ def main() -> None:
     with tab_stockout:
         _render_stockout_tab(
             stockouts_f=stockouts_f,
-            forecasts_df=pipeline["forecasts"],
+            forecasts_df=forecasts_df,
             consumption_df=consumption_df,
             inventory_df=inventory_df,
             ref_ts=ref_ts,
@@ -1088,7 +1339,7 @@ def main() -> None:
             procurement_df=procurement_df,
             facilities_df=facilities_df,
             medicines_df=medicines_df,
-            forecasts_df=pipeline["forecasts"],
+            forecasts_df=forecasts_df,
         )
 
 
