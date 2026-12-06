@@ -18,6 +18,7 @@ from engine.explainer import build_ai_insight, build_demo_story, rephrase_with_g
 from engine.forecasting import DEFAULT_CACHE_PATH, forecast_demand, predict_stockouts
 from engine.formatting import format_inr
 from engine.procurement import generate_procurement_recommendations
+from engine.security import to_safe_csv
 from engine.transfers import propose_transfers_with_gaps
 
 
@@ -620,7 +621,7 @@ def _render_redistribution_tab(
         approved_rows = transfers_f[transfers_f["status"] == "Approved"]
         st.download_button(
             "Download Approved Transfers CSV",
-            data=approved_rows.to_csv(index=False).encode("utf-8"),
+            data=to_safe_csv(approved_rows).encode("utf-8"),
             file_name="approved_transfers.csv",
             mime="text/csv",
             disabled=approved_rows.empty,
@@ -698,7 +699,7 @@ def _render_procurement_tab(
 
     st.download_button(
         "Download Procurement Plan CSV",
-        data=procurement_f.to_csv(index=False).encode("utf-8"),
+        data=to_safe_csv(procurement_f).encode("utf-8"),
         file_name="procurement_recommendations.csv",
         mime="text/csv",
     )
@@ -871,7 +872,7 @@ def main() -> None:
             ):
                 st.download_button(
                     label=f"Template: {table_name}.csv",
-                    data=sample_datasets[table_name].to_csv(index=False).encode("utf-8"),
+                    data=to_safe_csv(sample_datasets[table_name]).encode("utf-8"),
                     file_name=f"{table_name}.csv",
                     mime="text/csv",
                     key=f"tpl_{table_name}",

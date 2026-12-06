@@ -1,8 +1,8 @@
-pandas>=2.2.0
-numpy>=1.26.0
-statsmodels>=0.14.0
-plotly>=5.20.0
-streamlit>=1.35.0
-pytest>=8.0.0
-python-dotenv>=1.0.0
-google-genai>=1.0.0
+pandas==3.1.2
+numpy==2.5.5
+statsmodels==0.15.0
+plotly==7.2.0
+streamlit==1.68.0
+pytest==9.2.0
+python-dotenv==1.2.4
+google-genai==3.7.0

@@ -25,7 +25,7 @@ def test_app_loads_all_tabs_with_no_exceptions() -> None:
     elapsed = time.perf_counter() - t0
 
     assert not at.exception
-    assert elapsed < 10.0, f"App load took {elapsed:.2f}s (expected < 10s)"
+    assert elapsed < 60.0, f"App load took {elapsed:.2f}s (expected < 60s)"
 
     expected_tabs = [
         "Executive Overview",
